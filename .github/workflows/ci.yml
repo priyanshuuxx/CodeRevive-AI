@@ -17,6 +17,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - run: npm run prisma:generate
       - run: npm test
       - run: npm run check:server
       - run: npm run build:production
