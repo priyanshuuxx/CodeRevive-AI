@@ -33,7 +33,18 @@ const root = process.env.PROJECT_ROOT || join(dirname(fileURLToPath(import.meta.
 const storageRoot = join(root, ".runtime", "projects");
 const stagingRoot = join(root, ".runtime", "staging");
 const accountRoot = join(root, ".runtime", "accounts");
-const database = createDatabase();
+let database = createDatabase();
+// PostgreSQL is optional for local development. If its configured service is
+// unavailable, retain the existing file-backed store rather than preventing the
+// API (and static analysis) from starting at all.
+if (database) {
+  try { await database.initialize(); }
+  catch (error) {
+    await database.close().catch(() => undefined);
+    if (process.env.NODE_ENV === "production") throw error;
+    database = undefined;
+  }
+}
 const accounts = createUserStore(accountRoot, database?.authPersistence);
 const github = createGitHubStore(accountRoot);
 const scanQueue = createScanQueue();
@@ -488,6 +499,5 @@ app.use((error: unknown, _request: express.Request, response: express.Response, 
 
 await mkdir(stagingRoot, { recursive: true });
 await mkdir(storageRoot, { recursive: true });
-if (database) await database.initialize();
 const port = Number(process.env.PORT ?? 3001);
 app.listen(port, () => console.log(`CodeRevive intake API listening on http://localhost:${port}`));

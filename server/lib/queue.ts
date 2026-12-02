@@ -10,5 +10,8 @@ export function createScanQueue() {
   const connection = process.env.REDIS_URL;
   if (!connection) return undefined;
   const queue = new Queue<ScanJob>("coderevive-scans", { connection: { url: connection } });
-  return { queue, async check() { try { await queue.getJobCounts(); return true; } catch { return false; } } };
+  // BullMQ emits connection failures as events. Keep the API available for
+  // synchronous/static functionality when an optional local Redis service is down.
+  queue.on("error", () => undefined);
+  return { queue, async check() { try { return await Promise.race([queue.getJobCounts().then(() => true), new Promise<false>((resolve) => setTimeout(() => resolve(false), 1000))]); } catch { return false; } } };
 }

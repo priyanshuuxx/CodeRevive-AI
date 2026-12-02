@@ -1,44 +1,55 @@
 # CodeRevive AI
 
-CodeRevive supports account-scoped ZIP, public GitHub URL and authorized private GitHub imports; safe archive extraction; static inventory/findings; a configuration doctor; import maps; and Markdown, JSON and CSV reports. Public imports are pinned to a resolved commit. Arbitrary uploaded project code is never executed by the API.
+CodeRevive AI inspects uploaded source archives and GitHub repositories, records evidence-backed findings, and lets a user review proposed repairs before applying them to a separate working copy. It helps locate missing imports, parser errors, risky calls and configuration gaps. Static findings do not prove the application works or is secure.
+
+## Implemented features
+
+- Account registration, login, profile updates, password reset, logout and account deletion. PostgreSQL/Prisma stores accounts and project metadata when configured; local development can use file storage.
+- ZIP and GitHub repository intake with path validation, archive size and source-file limits, generated-folder filtering and safe skipping of symbolic links. The original archive is preserved separately from the working copy.
+- TypeScript compiler diagnostics, missing relative imports, import graph and cycle detection, configuration checks, source inventory and bounded security heuristics.
+- Dashboard with project files, findings, a rule-based health score, readiness caveats and beginner/developer views. Exports include Markdown, PDF, JSON, CSV, original archive, patches and eligible repaired archives.
+- Optional Gemini or local Ollama investigation and repair suggestions. Each request needs explicit consent; source context is bounded and redacted. Optional pgvector retrieval falls back to keyword context when unavailable.
+- Review-gated repair proposals, working-copy apply, syntax checks, rollback and isolated build/test verification when a configured hardened gVisor worker is available. Uploaded code is not executed by the API process.
+
+## Architecture
+
+`React/Vite UI → Express API → archive/repository intake → static analyzer → project manifest → dashboard/report`
+
+`finding → consent → relevant source retrieval → AI suggestion → review → working-copy repair → isolated verification`
+
+The API is in `server/index.ts`. The analyzer is in `server/lib/analyze.ts`; safe extraction is in `server/lib/extract.ts`. Prisma persistence is in `server/lib/database.ts`, AI providers in `server/lib/ai.ts`, semantic retrieval in `server/lib/semantic.ts`, and repair handling in `server/lib/repair.ts`. Redis/BullMQ supports queued static rescans. The UI is in `src/App.tsx`. Tests are in `tests/`.
 
 ## Local setup
 
-1. Install Node.js 24+, Docker Desktop, and npm.
-2. Copy `.env.example` to `.env` and set strong random values for `JWT_SECRET`, `POSTGRES_PASSWORD`, and `REDIS_PASSWORD`. Keep `.env` private; it is ignored by Git.
-3. Install dependencies with `npm ci`.
-4. Start local data services with `docker compose up -d postgres redis`.
-5. Start the API with `npm run server`.
-6. Start the web app in another terminal with `npm run dev -- --host 0.0.0.0 --port 5174` and open `http://localhost:5174`.
+Use Node.js 24+ and npm. Docker Desktop is needed for PostgreSQL, Redis and pgvector. Copy `.env.example` to `.env` and supply your own secret values; `.env` is ignored by Git. Do not put a provider key in any `VITE_` variable.
 
-To start the local API, frontend, PostgreSQL, and Redis using Compose, run `docker compose up --build`. Compose keeps uploaded project data in a local named volume. This is a development setup, not a production deployment.
+```sh
+npm ci
+docker compose up -d postgres redis vectors
+npm run prisma:generate
+npm run server
+```
 
-To run asynchronous static rescans while using the npm dev servers, start `npm run worker` in a third terminal. The worker only reads source files for static analysis; it refuses dynamic execution.
+In another terminal, run `npm run dev -- --host 127.0.0.1 --port 5174` and open `http://localhost:5174`. For queued static rescans, run `npm run worker` in a third terminal. The API listens on port 3001. If PostgreSQL is unavailable in local development, the API uses file storage; queued rescans require Redis. Production startup requires its configured database.
+
+Configure `AI_PROVIDER=gemini`, a supported `AI_MODEL`, and `AI_API_KEY` for Gemini, or configure `AI_PROVIDER=ollama` with a locally installed model and `AI_BASE_URL`. Semantic retrieval additionally needs `VECTOR_DATABASE_URL`, `EMBEDDING_MODEL`, and a local embedding service. GitHub OAuth requires `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, and an exact `GITHUB_CALLBACK_URL` matching the OAuth App settings.
+
+## API overview
+
+The API includes `GET /api/health`, `/api/auth/register`, `/api/auth/login`, `/api/auth/logout`, `/api/projects`, `/api/projects/intake/archive`, `/api/projects/intake/repository`, `/api/projects/:projectId/scans`, and finding investigation/repair routes. Project routes require a bearer token and check ownership. `server/index.ts` defines the request bodies, response codes and additional routes.
 
 ## Verification
 
 ```sh
 npm test
 npm run check:server
-npm run build
+npm run build:production
 ```
 
-## GitHub OAuth
+`npm run verify:rag` and `npm run verify:worker` are optional live checks and require their local services. Tests use safe fixtures; they do not prove that arbitrary uploaded software will execute correctly. No screenshots are bundled in the repository.
 
-Create an OAuth App with a homepage matching the local app and an authorization callback URL equal to `GITHUB_CALLBACK_URL`. Local GitHub OAuth needs a public HTTPS callback tunnel; only the callback relay should be exposed. Never commit client secrets or paste them into chat. Rotate credentials that have been exposed.
+## Boundaries and planned work
 
-## Security boundary
+Dynamic checks require a separately configured hardened Linux worker. Browser, accessibility, load, dependency and dedicated security scanners are not integrated end to end. AI output requires human review and may be wrong. The health score is a rule-based static summary, not a deployment certification. Production hosting and durable storage for uploaded artifacts require separate infrastructure. No AWS runtime service is provisioned by this repository.
 
-Static analysis reads supported source and configuration files. Build scripts, tests, package lifecycle scripts, and imported applications do not run. Dynamic scans return a blocked status unless a separately operated hardened worker is configured with HTTPS and attestation. Docker alone is not treated as an adequate sandbox for hostile source.
-
-AI investigation supports free local Ollama or optional Gemini. For local processing, install Ollama, pull a code model (for example `qwen2.5-coder:7b`), then set `AI_PROVIDER=ollama`, `AI_MODEL=qwen2.5-coder:7b`, and `AI_BASE_URL=http://127.0.0.1:11434`. Ollama URLs are restricted to loopback so source is not silently sent to a remote host. For Gemini, set `AI_PROVIDER=gemini`, `AI_MODEL`, and `AI_API_KEY`. Sign in, enable the per-investigation source consent, and request an investigation. The server retrieves relevant source snippets, skips environment files, redacts common credential patterns, and bounds the context. AI output is an unverified suggestion and is never applied automatically.
-
-## Current limitations
-
-The development implementation includes review-gated repair proposals, isolated working-copy apply/rollback, static syntax checks, patch and repaired-project ZIP exports. Local Ollama investigation and repair proposal generation are configured and smoke-verified; these remain suggestions and require review plus static verification. Runtime build/test/browser/API/load execution remains blocked until a separately operated hardened worker is configured. Playwright, axe, Lighthouse, k6, Semgrep, imported-project dependency scanning, pgvector, PDF reports, and production deployment are not wired. Prisma 7 with the PostgreSQL driver adapter stores project summaries/manifests and checks project ownership; user credentials, reset tokens, and revoked-session lists remain in the local account JSON store. `/api/projects/:id/readiness` reports unavailable checks as not run rather than implying success. See `DEVELOPMENT_STATUS.md` for the current checklist.
-
-## Local production build and semantic search
-
-Run `npm run prisma:generate`, `npm run build:production`, then `npm start`. The compiled API serves the built frontend on port 3001. For the existing development workflow, keep the frontend on port 5174.
-
-Run `docker compose up -d vectors` and `ollama pull nomic-embed-text`. Configure `VECTOR_DATABASE_URL` and `EMBEDDING_MODEL` using `.env.example`. AI investigation indexes up to 300 redacted chunks locally and uses pgvector cosine search. If the embedding service is unavailable it explicitly falls back to keyword retrieval. Source sharing still requires consent. PDF export is available in project results.
+The included DejaVu font retains its license in `server/assets/DejaVu-LICENSE.txt`.
