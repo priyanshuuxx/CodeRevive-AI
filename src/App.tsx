@@ -9,6 +9,20 @@ function Mark({ children }: { children: string }) {
   return <span className="mark" aria-hidden="true">{children}</span>;
 }
 
+function uploadArchive(url: string, body: FormData, token: string, signal: AbortSignal, onProgress: (percent: number) => void) {
+  return new Promise<Response>((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("POST", url);
+    request.setRequestHeader("Authorization", `Bearer ${token}`);
+    request.upload.onprogress = (event) => { if (event.lengthComputable) onProgress(Math.round(event.loaded / event.total * 100)); };
+    request.onload = () => resolve(new Response(request.responseText, { status: request.status, headers: { "Content-Type": request.getResponseHeader("Content-Type") ?? "application/json" } }));
+    request.onerror = () => reject(new Error("The project upload could not reach the API."));
+    request.onabort = () => reject(new DOMException("Upload cancelled.", "AbortError"));
+    signal.addEventListener("abort", () => request.abort(), { once: true });
+    request.send(body);
+  });
+}
+
 export default function App() {
   const [session, setSession] = useState<Session | null>(() => { try { return JSON.parse(localStorage.getItem("coderevive-session") ?? "null") as Session | null; } catch { return null; } });
   const [profileEmail, setProfileEmail] = useState(() => session?.user.email ?? "");
@@ -40,7 +54,13 @@ export default function App() {
   const [findingSeverity, setFindingSeverity] = useState<"all" | "low" | "medium">("all");
   const [findingPage, setFindingPage] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
+  const [intakeBusy, setIntakeBusy] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number>();
+  const [resyncBusy, setResyncBusy] = useState(false);
+  const [projectFiles, setProjectFiles] = useState<{ path: string; size: number }[]>([]);
+  const [selectedProjectFile, setSelectedProjectFile] = useState<{ path: string; size: number; content: string }>();
   const picker = useRef<HTMLInputElement>(null);
+  const intakeController = useRef<AbortController | undefined>(undefined);
 
   const selectFile = (candidate?: File) => {
     setError(undefined);
@@ -59,15 +79,17 @@ export default function App() {
     if (message) return setError(message);
     setError(undefined);
     setNotice("Creating an isolated project copy…");
+    setIntakeBusy(true); setUploadProgress(source === "archive" ? 0 : undefined);
+    const controller = new AbortController(); intakeController.current = controller;
     try {
       const baseUrl = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:3001";
       let response: Response;
       if (source === "archive") {
         const body = new FormData();
         body.append("archive", file!);
-        response = await fetch(`${baseUrl}/api/projects/intake/archive`, { method: "POST", body, headers: { Authorization: `Bearer ${session?.token ?? ""}` } });
+        response = await uploadArchive(`${baseUrl}/api/projects/intake/archive`, body, session?.token ?? "", controller.signal, setUploadProgress);
       } else {
-        response = await fetch(`${baseUrl}/api/projects/intake/repository`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${session?.token ?? ""}` }, body: JSON.stringify({ repositoryUrl, branch: repositoryBranch }) });
+        response = await fetch(`${baseUrl}/api/projects/intake/repository`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${session?.token ?? ""}` }, body: JSON.stringify({ repositoryUrl, branch: repositoryBranch }), signal: controller.signal });
       }
       const payload = await response.json() as AnalyzedProject & { error?: string };
       if (!response.ok) throw new Error(payload.error ?? "Could not prepare the project.");
@@ -76,9 +98,11 @@ export default function App() {
       setNotice(source === "archive" ? `Project ${payload.projectId?.slice(0, 8)} is preserved and ready for isolated analysis.` : `Imported ${payload.manifest.projectName} for static analysis. Commit: ${(payload as AnalyzedProject & { commit?: string }).commit ?? "not reported"}.`);
     } catch (caught) {
       setNotice(undefined);
-      setError(caught instanceof Error ? caught.message : "Could not prepare the project.");
-    }
+      if (caught instanceof DOMException && caught.name === "AbortError") setNotice("Project intake cancelled.");
+      else setError(caught instanceof Error ? caught.message : "Could not prepare the project.");
+    } finally { setIntakeBusy(false); setUploadProgress(undefined); intakeController.current = undefined; }
   };
+  const cancelIntake = () => intakeController.current?.abort();
   const download = async (kind: "pdf" | "report" | "json" | "original" | "findings" | "repaired") => {
     if (!project) return;
     try {
@@ -89,6 +113,17 @@ export default function App() {
       const blob = await response.blob(); const url = URL.createObjectURL(blob); const anchor = document.createElement("a"); anchor.href = url; anchor.download = kind === "pdf" ? "engineering-report.pdf" : kind === "report" ? "engineering-report.md" : kind === "json" ? "engineering-report.json" : kind === "findings" ? "findings.csv" : kind === "repaired" ? "repaired-project.zip" : "original-project.zip"; anchor.click(); URL.revokeObjectURL(url);
     } catch (caught) { setError(caught instanceof Error ? caught.message : "Could not export the project."); }
   };
+  const openProjectFile = async (path: string) => {
+    if (!project) return;
+    setError(undefined);
+    try {
+      const base = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:3001";
+      const response = await fetch(`${base}/api/projects/${project.projectId}/file?path=${encodeURIComponent(path)}`, { headers: { Authorization: `Bearer ${session?.token ?? ""}` } });
+      const payload = await response.json() as { path: string; size: number; content: string; error?: string };
+      if (!response.ok) throw new Error(payload.error ?? "Could not read this file.");
+      setSelectedProjectFile(payload);
+    } catch (caught) { setError(caught instanceof Error ? caught.message : "Could not read this file."); }
+  };
   const connectGithub = async () => {
     try { const baseUrl = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:3001"; const response = await fetch(`${baseUrl}/api/auth/github/start`, { headers: { Authorization: `Bearer ${session?.token ?? ""}` } }); const payload = await response.json() as { authorizationUrl?: string; error?: string }; if (!response.ok || !payload.authorizationUrl) throw new Error(payload.error ?? "Could not start GitHub connection."); window.location.assign(payload.authorizationUrl); } catch (caught) { setError(caught instanceof Error ? caught.message : "Could not start GitHub connection."); }
   };
@@ -97,6 +132,18 @@ export default function App() {
   const importSelectedRepository = async () => { if (!selectedRepository || !selectedBranch) return; setNotice("Downloading selected branch and analyzing it safely…"); setError(undefined); try { const base = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:3001"; const response = await fetch(`${base}/api/projects/intake/repository`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${session?.token ?? ""}` }, body: JSON.stringify({ fullName: selectedRepository, branch: selectedBranch }) }); const payload = await response.json() as AnalyzedProject & { error?: string }; if (!response.ok) throw new Error(payload.error ?? "Repository import failed."); setProject(payload); void refreshProjects(); setNotice(`Imported ${selectedRepository} (${selectedBranch}) for static analysis.`); } catch (caught) { setNotice(undefined); setError(caught instanceof Error ? caught.message : "Repository import failed."); } };
   const refreshProjects = async () => { try { const base = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:3001"; const response = await fetch(`${base}/api/projects`, { headers: { Authorization: `Bearer ${session?.token ?? ""}` } }); if (response.ok) setSavedProjects(await response.json() as typeof savedProjects); } catch { /* projects are supplementary to the current intake */ } };
   const openSavedProject = async (id: string) => { try { const base = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:3001"; const response = await fetch(`${base}/api/projects/${id}`, { headers: { Authorization: `Bearer ${session?.token ?? ""}` } }); const payload = await response.json() as AnalyzedProject & { error?: string }; if (!response.ok) throw new Error(payload.error ?? "Could not open project."); setProject(payload); setError(undefined); setNotice(undefined); } catch (caught) { setError(caught instanceof Error ? caught.message : "Could not open project."); } };
+  const resyncProject = async () => {
+    if (!project || project.source !== "repository" || !window.confirm("Synchronize this project from its saved GitHub branch? The current working copy will be replaced, and the previous imported archive will be retained.")) return;
+    setResyncBusy(true); setError(undefined); setNotice("Downloading and validating the latest repository archive…");
+    try {
+      const base = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:3001";
+      const response = await fetch(`${base}/api/projects/${project.projectId}/resync`, { method: "POST", headers: { Authorization: `Bearer ${session?.token ?? ""}` } });
+      const payload = await response.json() as AnalyzedProject & { error?: string };
+      if (!response.ok) throw new Error(payload.error ?? "Repository synchronization failed.");
+      setProject(payload); setRepairs([]); setNotice(`Synchronized ${payload.repository ?? payload.manifest.projectName} at ${payload.commit?.slice(0, 12) ?? payload.branch ?? "the saved branch"}.`); void refreshProjects();
+    } catch (caught) { setNotice(undefined); setError(caught instanceof Error ? caught.message : "Repository synchronization failed."); }
+    finally { setResyncBusy(false); }
+  };
   const deleteSavedProject = async (id: string) => { if (!window.confirm("Delete this project and its stored source archive? This cannot be undone.")) return; try { const base = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:3001"; const response = await fetch(`${base}/api/projects/${id}`, { method: "DELETE", headers: { Authorization: `Bearer ${session?.token ?? ""}` } }); if (!response.ok) throw new Error("Could not delete project."); setSavedProjects((items) => items.filter((item) => item.id !== id)); if (project?.projectId === id) setProject(undefined); } catch (caught) { setError(caught instanceof Error ? caught.message : "Could not delete project."); } };
   const signOut = async () => {
     try {
@@ -251,6 +298,17 @@ export default function App() {
     return () => { active = false; };
   }, [project?.projectId, session?.token]);
   useEffect(() => {
+    setSelectedProjectFile(undefined);
+    if (!session || !project) { setProjectFiles([]); return; }
+    let active = true;
+    const base = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:3001";
+    void fetch(`${base}/api/projects/${project.projectId}/files`, { headers: { Authorization: `Bearer ${session.token}` } })
+      .then(async (response) => response.ok ? response.json() as Promise<{ path: string; size: number }[]> : [])
+      .then((files) => { if (active) setProjectFiles(files); })
+      .catch(() => { if (active) setProjectFiles([]); });
+    return () => { active = false; };
+  }, [project?.projectId, session?.token]);
+  useEffect(() => {
     if (!scanStatus || !["waiting", "active", "delayed", "waiting-children", "queued"].includes(scanStatus.status)) return;
     const poll = async () => {
       try {
@@ -326,13 +384,13 @@ export default function App() {
               <span>Import a public repository without connecting GitHub</span>
               <label>Repository URL<input type="url" value={repositoryUrl} onChange={(event) => setRepositoryUrl(event.target.value)} placeholder="https://github.com/owner/repository" /></label>
               <label>Branch<input value={repositoryBranch} onChange={(event) => setRepositoryBranch(event.target.value)} maxLength={255} /></label>
-              <button className="primary" onClick={() => void startScan()} disabled={!repositoryUrl.trim() || !repositoryBranch.trim()}>Import public repository →</button>
+              <button className="primary" onClick={() => void startScan()} disabled={intakeBusy || !repositoryUrl.trim() || !repositoryBranch.trim()}>{intakeBusy ? "Importing…" : "Import public repository →"}</button>{intakeBusy && <button className="secondary" onClick={cancelIntake}>Cancel import</button>}
               <hr />
               {githubStatus?.connected ? <><span>Or choose a private/authorized repository</span><button className="secondary" onClick={loadRepositories} disabled={loadingRepos}>{loadingRepos ? "Loading…" : "Load my repositories"}</button>{repositories.length > 0 && <><select value={selectedRepository} onChange={(event) => void chooseRepository(event.target.value)}><option value="">Select a repository</option>{repositories.map((repo) => <option key={repo.fullName} value={repo.fullName}>{repo.fullName}{repo.private ? " · private" : ""}</option>)}</select>{branches.length > 0 && <select value={selectedBranch} onChange={(event) => setSelectedBranch(event.target.value)}>{branches.map((branch) => <option key={branch}>{branch}</option>)}</select>}<button className="primary" disabled={!selectedBranch} onClick={() => void importSelectedRepository()}>Import selected branch →</button></>}</> : <><p>Connect GitHub only when you need private repository access.</p><button className="secondary" disabled={!githubStatus?.configured} onClick={connectGithub}>Connect GitHub</button></>}
             </div>}
             {error && <p className="message error" role="alert">{error}</p>}
             {notice && <p className="message notice" role="status">{notice}</p>}
-        {source === "archive" && <button className="primary" onClick={startScan}>Analyze uploaded project <span>→</span></button>}
+        {source === "archive" && <><button className="primary" disabled={intakeBusy} onClick={startScan}>{intakeBusy ? uploadProgress === 100 ? "Analyzing uploaded project…" : `Uploading… ${uploadProgress ?? 0}%` : <>Analyze uploaded project <span>→</span></>}</button>{intakeBusy && <button className="secondary" onClick={cancelIntake}>Cancel upload</button>}</>}
           </article>
 
           <aside className="info-panel">
@@ -344,7 +402,7 @@ export default function App() {
         <section className="integration-card"><div><span className="eyebrow">GITHUB IMPORT</span><h2>{githubStatus?.connected ? `Connected as ${githubStatus.login}` : "Connect GitHub for repository imports"}</h2><p>Connection is read-only. CodeRevive never pushes changes automatically.</p></div>{githubStatus?.connected ? <span className="analysis-state">Connected</span> : <button className="secondary" disabled={!githubStatus?.configured} onClick={connectGithub}>{githubStatus ? githubStatus.configured ? "Connect GitHub" : "OAuth is not configured" : "Checking GitHub setup…"}</button>}</section>
         <section className="settings-card" id="settings"><div><span className="eyebrow">ACCOUNT SETTINGS</span><h2>Profile</h2><p>Update the email used for this account. Confirm with your password.</p><form onSubmit={(event) => void saveProfile(event)}><label>Email<input type="email" required value={profileEmail} onChange={(event) => setProfileEmail(event.target.value)} autoComplete="email" /></label><label>Current password<input type="password" required minLength={12} value={profilePassword} onChange={(event) => setProfilePassword(event.target.value)} autoComplete="current-password" /></label><button className="secondary" disabled={profileBusy}>{profileBusy ? "Saving…" : "Save profile"}</button></form><p>Account deletion removes owned project archives and the stored GitHub OAuth token, and revokes existing login tokens.</p></div><button className="project-delete" onClick={() => void deleteAccount()}>Delete account</button></section>
         <section className="saved-projects" id="projects"><div className="section-heading"><div><span className="eyebrow">YOUR WORKSPACE</span><h2>Recent projects</h2></div><button className="secondary" onClick={() => void refreshProjects()}>Refresh</button></div>{savedProjects.length ? <ul>{savedProjects.map((item) => <li key={item.id}><button className="project-open" onClick={() => void openSavedProject(item.id)}><strong>{item.name}</strong><small>{item.source} · {item.status}</small></button><button className="project-delete" aria-label={`Delete ${item.name}`} onClick={() => void deleteSavedProject(item.id)}>Delete</button></li>)}</ul> : <p className="empty">Imported projects will appear here.</p>}</section>
-        {project && <section className="results" id="projects">
+        {project && <section className="results" id="reports">
           {project.manifest.execution.lastRun && <div className="result-block">
             <h3>Isolated build and test results</h3>
             <small>{new Date(project.manifest.execution.lastRun.finishedAt).toLocaleString()}</small>
@@ -353,8 +411,9 @@ export default function App() {
               {check.output && <details><summary>Command output</summary><pre>{check.output}</pre></details>}
             </div>)}
           </div>}
-          <div className="results-header"><div><span className="eyebrow">ANALYSIS COMPLETE</span><h2>{project.manifest.projectName}</h2><p>Static analysis is complete. Build and test checks run only when you start the isolated gVisor worker.</p>{scanStatus?.projectId === project.projectId && <p className="scan-live" role="status">Scan: {scanStatus.status}{scanStatus.progress?.stage ? ` · ${scanStatus.progress.stage.replace(/_/g, " ")}` : ""}{scanStatus.result ? " · completed with recorded evidence" : ""}{scanStatus.error ? ` · ${scanStatus.error}` : ""}</p>}</div><div className="result-actions"><button className="secondary" onClick={() => void runStaticScan()} disabled={scanStatus?.projectId === project.projectId && ["waiting", "active", "queued"].includes(scanStatus.status)}>Run static scan again</button><button className="secondary" onClick={() => void runHardenedChecks()} disabled={scanStatus?.projectId === project.projectId && ["waiting", "active", "queued"].includes(scanStatus.status)}>Run isolated build and tests</button><span className="analysis-state">gVisor worker</span><button onClick={() => download("report")}>Download report</button><button onClick={() => download("pdf")}>Download PDF</button><button onClick={() => download("json")}>Export JSON</button><button onClick={() => download("findings")}>Export findings CSV</button><button onClick={() => download("original")}>Download original</button>{repairs.some((repair) => repair.status === "applied_unverified") && <button onClick={() => download("repaired")}>Download repaired ZIP</button>}</div></div>
+          <div className="results-header"><div><span className="eyebrow">ANALYSIS COMPLETE</span><h2>{project.manifest.projectName}</h2><p>Static analysis is complete. Build and test checks run only when you start the isolated gVisor worker.</p>{scanStatus?.projectId === project.projectId && <p className="scan-live" role="status">Scan: {scanStatus.status}{scanStatus.progress?.stage ? ` · ${scanStatus.progress.stage.replace(/_/g, " ")}` : ""}{scanStatus.result ? " · completed with recorded evidence" : ""}{scanStatus.error ? ` · ${scanStatus.error}` : ""}</p>}</div><div className="result-actions"><button className="secondary" onClick={() => void runStaticScan()} disabled={scanStatus?.projectId === project.projectId && ["waiting", "active", "queued"].includes(scanStatus.status)}>Run static scan again</button><button className="secondary" onClick={() => void runHardenedChecks()} disabled={scanStatus?.projectId === project.projectId && ["waiting", "active", "queued"].includes(scanStatus.status)}>Run isolated build and tests</button>{project.source === "repository" && <button className="secondary" disabled={resyncBusy} onClick={() => void resyncProject()}>{resyncBusy ? "Synchronizing…" : "Sync repository"}</button>}<span className="analysis-state">gVisor worker</span><button onClick={() => download("report")}>Download report</button><button onClick={() => download("pdf")}>Download PDF</button><button onClick={() => download("json")}>Export JSON</button><button onClick={() => download("findings")}>Export findings CSV</button><button onClick={() => download("original")}>Download original</button>{repairs.some((repair) => repair.status === "applied_unverified" || repair.status === "verified") && <button onClick={() => download("repaired")}>Download repaired ZIP</button>}</div></div>
           <div className="metrics"><div><b>{project.manifest.fileCount.toLocaleString()}</b><span>archive files</span></div><div><b>{project.manifest.analyzedSourceFiles.toLocaleString()}</b><span>source files analyzed</span></div><div><b>{project.manifest.linesOfCode.toLocaleString()}</b><span>lines of code</span></div><div><b>{project.manifest.testFiles.toLocaleString()}</b><span>test files found</span></div><div><b>{project.manifest.endpoints.length}</b><span>API endpoints found</span></div></div>
+          <div className="result-block file-explorer"><div className="section-heading"><div><h3>Project files</h3><p>Read-only working-copy explorer. Secret, generated, dependency, binary, and oversized files are excluded.</p></div><span>{projectFiles.length} visible</span></div>{projectFiles.length ? <div className="file-explorer-grid"><div className="file-list">{projectFiles.map((item) => <button className={selectedProjectFile?.path === item.path ? "selected" : ""} key={item.path} onClick={() => void openProjectFile(item.path)}><code>{item.path}</code><small>{formatBytes(item.size)}</small></button>)}</div><div className="file-preview">{selectedProjectFile ? <><div><strong>{selectedProjectFile.path}</strong><small>{formatBytes(selectedProjectFile.size)}</small></div><pre>{selectedProjectFile.content}</pre></> : <p className="empty">Choose a file to inspect its current working-copy content.</p>}</div></div> : <p className="empty">No safe text files are available for preview.</p>}</div>
           <div className="results-grid">
             <div className="result-block"><h3>Detected stack</h3><div className="chips">{[...project.manifest.languages, ...project.manifest.frameworks, ...(project.manifest.packageManagers ?? [])].map((item) => <span key={item}>{item}</span>)}</div><h3>Entry points</h3>{project.manifest.entryPoints?.length ? <div className="chips">{project.manifest.entryPoints.map((item) => <span key={item}>{item}</span>)}</div> : <p className="empty">No common entry point detected.</p>}<h3>Database models</h3>{project.manifest.databaseModels?.length ? <div className="chips">{project.manifest.databaseModels.map((item) => <span key={item}>{item}</span>)}</div> : <p className="empty">No supported Prisma or Mongoose models detected.</p>}<h3>Environment requirements</h3>{project.manifest.environmentVariables.length ? <div className="chips">{project.manifest.environmentVariables.map((item) => <span key={item}>{item}</span>)}</div> : <p className="empty">No environment references detected.</p>}</div>
             <div className="result-block"><div className="issue-heading"><div><h3>Findings</h3><p>{project.manifest.findings.length} detected by static checks · suspicions require review</p></div><div className="issue-filters"><input aria-label="Search findings" placeholder="Search rule, file, evidence…" value={findingQuery} onChange={(event) => { setFindingQuery(event.target.value); setFindingPage(0); }} /><select aria-label="Filter findings by severity" value={findingSeverity} onChange={(event) => { setFindingSeverity(event.target.value as typeof findingSeverity); setFindingPage(0); }}><option value="all">All severities</option><option value="medium">Medium</option><option value="low">Low</option></select></div></div>{aiConfigured ? <label className="ai-consent"><input type="checkbox" checked={aiConsent} onChange={(event) => setAiConsent(event.target.checked)} /> Allow source context for AI investigation or repair. With Ollama, source stays on this computer; cloud providers receive redacted snippets only after you enable this and request an AI action.</label> : <p className="ai-unavailable">AI investigation and repair are unavailable until a provider and model are configured. Local static findings remain available.</p>}{pageFindings.length ? <ul className="findings">{pageFindings.map((finding) => <li key={finding.id}><span className={`severity ${finding.severity}`}>{finding.severity}</span><div className="finding-content"><strong>{finding.description}</strong><small><code>{finding.file}:{finding.line}</code> · {finding.rule}</small><p>{finding.evidence}</p><small>Review suggestion: {finding.suggestion}</small><button className="secondary ai-action" disabled={!aiConfigured || !aiConsent || aiBusy === finding.id} onClick={() => void askAi(finding.id)}>{aiBusy === finding.id ? "Investigating…" : `Investigate with ${aiProvider}`}</button><button className="secondary ai-action" disabled={!aiConfigured || !aiConsent || repairBusy === finding.id} onClick={() => void proposeRepair(finding.id)}>{repairBusy === finding.id ? "Generating…" : "Propose AI repair"}</button>{repairs.filter((repair) => repair.findingId === finding.id).map((repair) => <details className="repair-proposal" key={repair.id}><summary>{repair.file} · {repair.status.replace("_", " ")}</summary><p>{repair.explanation}</p><button className="secondary ai-action" onClick={() => void downloadRepairPatch(repair.id)}>Download patch</button><div className="repair-diff"><div><strong>Original</strong><pre>{repair.original}</pre></div><div><strong>Proposed</strong><pre>{repair.replacement}</pre></div></div>{repair.staticVerification && <p>{repair.staticVerification.detail}</p>}{repair.runtimeVerification && <div className="repair-runtime"><strong>Verification checks</strong>{repair.runtimeVerification.checks.map((check) => <small className="repair-test" key={check.id}>{check.id}: {check.status} · {check.detail}</small>)}</div>}{repair.testSuggestions.map((step, index) => <small className="repair-test" key={index}>Suggested test: {step}</small>)}{repair.status === "proposed" && <button className="secondary ai-action" disabled={repairBusy === repair.id} onClick={() => void acceptRepair(repair.id)}>{repairBusy === repair.id ? "Applying…" : "Apply to isolated copy"}</button>}{repair.status === "proposed" && <button className="project-delete" disabled={repairBusy === repair.id} onClick={() => void rejectRepairAction(repair.id)}>{repairBusy === repair.id ? "Rejecting…" : "Reject proposal"}</button>}{(repair.status === "applied_unverified" || repair.status === "verified" || repair.status === "verification_failed") && <button className="project-delete" disabled={repairBusy === repair.id} onClick={() => void rollbackRepairAction(repair.id)}>{repairBusy === repair.id ? "Restoring…" : "Roll back repair"}</button>}<small>Applying a proposal does not prove it fixes the runtime bug; the original archive remains unchanged.</small></details>)}{aiResults[finding.id] && <div className="ai-result"><strong>AI suggestion · unverified</strong><p>{aiResults[finding.id].rootCause}</p><small>Confidence: {aiResults[finding.id].confidence}. {aiResults[finding.id].reasoning}</small><h4>Suggested next steps</h4><ul>{aiResults[finding.id].fixPlan.map((step, index) => <li key={index}>{step}</li>)}</ul><h4>Suggested tests</h4><ul>{aiResults[finding.id].testSuggestions.map((step, index) => <li key={index}>{step}</li>)}</ul><small>CodeRevive has not applied or verified this suggestion.</small></div>}</div></li>)}</ul> : <p className="empty">{filteredFindings.length === 0 && project.manifest.findings.length ? "No findings match these filters." : "No supported static findings were confirmed."}</p>}{filteredFindings.length > findingPageSize && <div className="issue-pagination"><span>{findingPage * findingPageSize + 1}–{Math.min((findingPage + 1) * findingPageSize, filteredFindings.length)} of {filteredFindings.length}</span><button className="secondary" disabled={findingPage === 0} onClick={() => setFindingPage((page) => Math.max(0, page - 1))}>Previous</button><button className="secondary" disabled={findingPage + 1 >= findingPageCount} onClick={() => setFindingPage((page) => Math.min(findingPageCount - 1, page + 1))}>Next</button></div>}</div>
@@ -364,6 +423,7 @@ export default function App() {
           {project.manifest.architecture && <div className="result-block"><h3>Source dependency map</h3><p className="empty">Derived from relative import statements: {project.manifest.architecture.nodes.length} files and {project.manifest.architecture.edges.length} resolved imports.</p>{project.manifest.architecture.cycles?.length ? <><h4>Circular imports</h4>{project.manifest.architecture.cycles.map((cycle, index) => <p className="message error" key={index}>{cycle.join(" → ")}</p>)}</> : <p className="empty">No circular relative-import paths detected.</p>}{project.manifest.architecture.edges.slice(0, 12).map((edge) => <div className="architecture-edge" key={`${edge.from}-${edge.to}`}><code>{edge.from.replace("file:", "")}</code><span>imports →</span><code>{edge.to.replace("file:", "")}</code></div>)}</div>}
           {project.manifest.endpoints.length > 0 && <div className="result-block endpoints"><h3>Discovered endpoints</h3>{project.manifest.endpoints.map((endpoint) => <span key={`${endpoint.file}-${endpoint.line}`}><b>{endpoint.method}</b> {endpoint.path} <small>{endpoint.file}:{endpoint.line}</small></span>)}</div>}
         </section>}
+        <section className="settings-card" id="security"><div><span className="eyebrow">SECURITY & PRIVACY</span><h2>Protected project analysis</h2><p>Projects are private to their account. Original archives stay unchanged, sensitive files are excluded from previews and AI context, and uploaded scripts execute only when the isolated gVisor worker is available. Cloud AI receives redacted source snippets only after explicit consent.</p></div></section>
         <footer><span>CodeRevive AI <b>v0.1.0</b></span><span>Find problems. Fix code. Build with confidence.</span><a href="#security">Security & privacy</a></footer>
       </section>
     </main>
@@ -371,15 +431,29 @@ export default function App() {
 }
 
 function AuthScreen({ onAuthenticated }: { onAuthenticated: (session: Session) => void }) {
-  const [mode, setMode] = useState<"login" | "register">("register");
+  const resetToken = new URLSearchParams(window.location.search).get("reset") ?? "";
+  const [mode, setMode] = useState<"login" | "register" | "reset-request" | "reset-confirm">(resetToken ? "reset-confirm" : "register");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [message, setMessage] = useState<string>();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const changeMode = (next: typeof mode) => { setMode(next); setError(undefined); setMessage(undefined); setPassword(""); };
   const submit = async (event: FormEvent) => {
-    event.preventDefault(); setError(undefined); setBusy(true);
+    event.preventDefault(); setError(undefined); setMessage(undefined); setBusy(true);
     try {
       const baseUrl = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:3001";
+      if (mode === "reset-request") {
+        const response = await fetch(`${baseUrl}/api/auth/password-reset/request`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email }) });
+        const payload = await response.json() as { message?: string; error?: string };
+        if (!response.ok) throw new Error(payload.error ?? "Could not request a password reset.");
+        setMessage(payload.message ?? "Check your email for a password-reset link."); return;
+      }
+      if (mode === "reset-confirm") {
+        const response = await fetch(`${baseUrl}/api/auth/password-reset/confirm`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: resetToken, password }) });
+        if (!response.ok) { const payload = await response.json() as { error?: string }; throw new Error(payload.error ?? "Could not reset the password."); }
+        window.history.replaceState({}, "", window.location.pathname); changeMode("login"); setMessage("Password updated. Sign in with your new password."); return;
+      }
       const response = await fetch(`${baseUrl}/api/auth/${mode === "login" ? "login" : "register"}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password }) });
       const payload = await response.json() as Session & { error?: string };
       if (!response.ok) throw new Error(payload.error ?? "Unable to authenticate.");
@@ -387,5 +461,6 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: (session: Session) =
     } catch (caught) { setError(caught instanceof Error ? caught.message : "Unable to authenticate."); }
     finally { setBusy(false); }
   };
-  return <main className="auth-shell"><section className="auth-copy"><div className="brand"><span className="brand-sigil">⌁</span><span>CodeRevive<em> AI</em></span></div><span className="eyebrow">AUTONOMOUS SOFTWARE QUALITY</span><h1>Find problems.<br /><i>Fix code.</i><br />Build with confidence.</h1><p>Evidence-driven software testing, debugging and repair—built to keep original source protected.</p></section><section className="auth-card"><span className="eyebrow">{mode === "register" ? "CREATE YOUR WORKSPACE" : "WELCOME BACK"}</span><h2>{mode === "register" ? "Start a secure review" : "Sign in to CodeRevive"}</h2><form onSubmit={submit}><label>Email<input type="email" required value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" /></label><label>Password<input type="password" minLength={12} required value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={mode === "login" ? "current-password" : "new-password"} /><small>Minimum 12 characters</small></label>{error && <p className="message error">{error}</p>}<button className="primary" disabled={busy}>{busy ? "Please wait…" : mode === "register" ? "Create workspace →" : "Sign in →"}</button></form><p className="switch-auth">{mode === "register" ? "Already have an account?" : "Need an account?"} <button onClick={() => { setMode(mode === "register" ? "login" : "register"); setError(undefined); }}>{mode === "register" ? "Sign in" : "Create one"}</button></p></section></main>;
+  const title = mode === "register" ? "Start a secure review" : mode === "login" ? "Sign in to CodeRevive" : mode === "reset-request" ? "Reset your password" : "Choose a new password";
+  return <main className="auth-shell"><section className="auth-copy"><div className="brand"><span className="brand-sigil">⌁</span><span>CodeRevive<em> AI</em></span></div><span className="eyebrow">AUTONOMOUS SOFTWARE QUALITY</span><h1>Find problems.<br /><i>Fix code.</i><br />Build with confidence.</h1><p>Evidence-driven software testing, debugging and repair—built to keep original source protected.</p></section><section className="auth-card"><span className="eyebrow">{mode === "register" ? "CREATE YOUR WORKSPACE" : mode.startsWith("reset") ? "ACCOUNT RECOVERY" : "WELCOME BACK"}</span><h2>{title}</h2><form onSubmit={submit}>{mode !== "reset-confirm" && <label>Email<input type="email" required value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" /></label>}{mode !== "reset-request" && <label>{mode === "reset-confirm" ? "New password" : "Password"}<input type="password" minLength={12} required value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={mode === "login" ? "current-password" : "new-password"} /><small>Minimum 12 characters</small></label>}{message && <p className="message">{message}</p>}{error && <p className="message error">{error}</p>}<button className="primary" disabled={busy}>{busy ? "Please wait…" : mode === "register" ? "Create workspace →" : mode === "login" ? "Sign in →" : mode === "reset-request" ? "Send reset link →" : "Update password →"}</button></form>{mode === "login" && <p className="switch-auth"><button onClick={() => changeMode("reset-request")}>Forgot password?</button></p>}<p className="switch-auth">{mode === "register" ? "Already have an account?" : mode === "login" ? "Need an account?" : "Return to sign in"} <button onClick={() => changeMode(mode === "register" ? "login" : mode === "login" ? "register" : "login")}>{mode === "register" ? "Sign in" : mode === "login" ? "Create one" : "Sign in"}</button></p></section></main>;
 }

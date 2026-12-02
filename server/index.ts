@@ -27,6 +27,7 @@ import { redactSensitiveText, retrieveFindingContext } from "./lib/retrieval.js"
 import { applyRepair, createRepairProposal, createRepairedArchive, generateRepairPatch, listRepairProposals, readRepairSource, recordRepairVerification, rejectRepair, rollbackRepair } from "./lib/repair.js";
 import { createGitHubStore, githubConfigured } from "./lib/github.js";
 import { downloadPublicGitHubArchive, validateRepositoryBranch } from "./lib/public-github.js";
+import { listProjectFiles, readProjectFile } from "./lib/files.js";
 
 const root = process.env.PROJECT_ROOT || join(dirname(fileURLToPath(import.meta.url)), "..");
 const storageRoot = join(root, ".runtime", "projects");
@@ -131,6 +132,14 @@ async function ownedProject(request: AuthenticatedRequest) {
   if (project.ownerId !== request.user!.id || database && !await database.ownsProject(projectId.data, request.user!.id)) return undefined;
   return project;
 }
+app.get("/api/projects/:projectId/files", requireUser, async (request: AuthenticatedRequest, response) => {
+  try { const project = await ownedProject(request); if (!project) return response.status(404).json({ error: "Project not found." }); response.json(await listProjectFiles(join(storageRoot, project.projectId, "workspace"))); }
+  catch (error) { response.status(400).json({ error: error instanceof Error ? error.message : "Could not list project files." }); }
+});
+app.get("/api/projects/:projectId/file", requireUser, async (request: AuthenticatedRequest, response) => {
+  try { const project = await ownedProject(request); if (!project) return response.status(404).json({ error: "Project not found." }); const path = z.string().min(1).parse(request.query.path); response.json(await readProjectFile(join(storageRoot, project.projectId, "workspace"), path)); }
+  catch (error) { response.status(400).json({ error: error instanceof Error ? error.message : "Could not read project file." }); }
+});
 app.get("/api/projects/:projectId/report", requireUser, async (request: AuthenticatedRequest, response) => {
   try {
     const project = await ownedProject(request); if (!project) return response.status(404).json({ error: "Project not found." });
@@ -403,11 +412,45 @@ app.post("/api/projects/intake/repository", requireUser, async (request: Authent
     await writeFile(archivePath, archive); await copyFile(archivePath, workingPath);
     const extraction = await extractSafely(workingPath, join(projectRoot, "workspace"));
     const manifest = await analyzeProject(join(projectRoot, "workspace"), extraction.fileCount);
-    const project = { projectId, ownerId: request.user!.id, source: "repository", repository, branch, ...(commit ? { commit } : {}), status: "static_analysis_complete", importedAt: new Date().toISOString(), originalPreserved: true, manifest };
+    const project = { projectId, ownerId: request.user!.id, source: "repository", repository, branch, importMode: privateInput.success ? "authorized" : "public", ...(commit ? { commit } : {}), status: "static_analysis_complete", importedAt: new Date().toISOString(), originalPreserved: true, manifest };
     await saveProject(storageRoot, projectId, project);
     if (database) await database.saveProject({ projectId, ownerId: request.user!.id, source: "repository", status: project.status, name: manifest.projectName, manifest });
     response.status(201).json(project);
   } catch (error) { if (projectRoot) await rm(projectRoot, { recursive: true, force: true }).catch(() => undefined); next(error); }
+});
+
+app.post("/api/projects/:projectId/resync", requireUser, async (request: AuthenticatedRequest, response, next) => {
+  let temporaryRoot: string | undefined;
+  try {
+    const project = await ownedProject(request) as (ReportProject & { ownerId?: string; source: string; repository?: string; branch?: string; commit?: string; importMode?: "authorized" | "public" }) | undefined;
+    if (!project) return response.status(404).json({ error: "Project not found." });
+    if (project.source !== "repository" || !project.repository || !project.branch) return response.status(409).json({ error: "Only repository projects can be synchronized." });
+    let archive: Buffer, commit: string | undefined;
+    if (project.importMode === "authorized") {
+      archive = await github.archive(request.user!.id, project.repository, project.branch);
+      commit = (await github.branches(request.user!.id, project.repository)).find((item) => item.name === project.branch)?.commit;
+    } else {
+      const imported = await downloadPublicGitHubArchive(`https://github.com/${project.repository}`, project.branch);
+      archive = imported.archive; commit = imported.commit;
+    }
+    const projectRoot = join(storageRoot, project.projectId);
+    temporaryRoot = join(projectRoot, `resync-${randomUUID()}`);
+    const temporaryArchive = join(temporaryRoot, "source.zip"), temporaryWorkspace = join(temporaryRoot, "workspace");
+    await mkdir(temporaryRoot, { recursive: true }); await writeFile(temporaryArchive, archive);
+    const extraction = await extractSafely(temporaryArchive, temporaryWorkspace);
+    const manifest = await analyzeProject(temporaryWorkspace, extraction.fileCount);
+    const workspace = join(projectRoot, "workspace"), previousWorkspace = join(projectRoot, `workspace-previous-${randomUUID()}`);
+    const originalArchive = join(projectRoot, "original", "source.zip");
+    const historyArchive = join(projectRoot, "original", `source-${(project.commit ?? project.importedAt).replace(/[^a-z0-9_-]+/gi, "-")}.zip`);
+    await copyFile(originalArchive, historyArchive).catch(() => undefined);
+    await rename(workspace, previousWorkspace); await rename(temporaryWorkspace, workspace);
+    await writeFile(originalArchive, archive); await writeFile(join(projectRoot, "working", "source.zip"), archive);
+    await rm(previousWorkspace, { recursive: true, force: true }); await rm(temporaryRoot, { recursive: true, force: true }); temporaryRoot = undefined;
+    const updated = { ...project, ...(commit ? { commit } : {}), importedAt: new Date().toISOString(), status: "static_analysis_complete", manifest };
+    await saveProject(storageRoot, project.projectId, updated);
+    if (database) await database.saveProject({ projectId: project.projectId, ownerId: request.user!.id, source: updated.source, status: updated.status, name: manifest.projectName, manifest });
+    response.json(updated);
+  } catch (error) { if (temporaryRoot) await rm(temporaryRoot, { recursive: true, force: true }).catch(() => undefined); next(error); }
 });
 
 if (process.env.NODE_ENV === "production") {

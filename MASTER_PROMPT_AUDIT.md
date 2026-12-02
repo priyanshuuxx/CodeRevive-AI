@@ -17,7 +17,7 @@ All six phases are partially implemented. Zero phases meet every acceptance requ
 | Safe ZIP extraction. | partial |
 | Project management. | partial |
 | Technology detection. | partial |
-| Project file explorer. | pending |
+| Project file explorer. | completed |
 | Static analysis. | partial |
 | Initial issue explorer. | untested |
 
@@ -98,7 +98,7 @@ All six phases are partially implemented. Zero phases meet every acceptance requ
 
 ## Counts
 
-{'completed': 9, 'partial': 20, 'untested': 12, 'pending': 21}
+{'completed': 10, 'partial': 20, 'untested': 12, 'pending': 20}
 
 ## Verification evidence
 
@@ -112,7 +112,7 @@ All six phases are partially implemented. Zero phases meet every acceptance requ
 
 ## Concrete remaining requirements
 
-- File explorer, folder import, upload cancellation and explicit GitHub resync.
+- Folder import, upload cancellation and explicit GitHub resync.
 - Complete lifecycle database relationships and durable artifact storage. Project metadata and account/session records use PostgreSQL; uploaded workspaces and GitHub tokens still require durable object storage for restart-safe production use.
 - Dependency installation, monorepo execution, ephemeral databases, cancellation and resilient persisted runtime jobs.
 - Browser agent, Playwright interaction evidence, API testing, generated executable tests, k6, accessibility and dedicated security tool integrations.

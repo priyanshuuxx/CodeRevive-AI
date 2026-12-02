@@ -11,6 +11,22 @@ import { createUserStore, issueToken, requireUser, revokeSessionToken, type Auth
 import { redactSensitiveText, retrieveFindingContext } from "../server/lib/retrieval.js";
 import { parsePublicGitHubUrl, validateRepositoryBranch } from "../server/lib/public-github.js";
 import { applyRepair, createRepairProposal, createRepairedArchive, generateRepairPatch, recordRepairVerification, rejectRepair, rollbackRepair } from "../server/lib/repair.js";
+import { listProjectFiles, readProjectFile } from "../server/lib/files.js";
+
+test("project file explorer excludes secrets and prevents traversal", async () => {
+  const root = await mkdtemp(join(tmpdir(), "coderevive-files-"));
+  try {
+    await mkdir(join(root, "src"));
+    await writeFile(join(root, "src", "index.ts"), "export const ready = true;\n");
+    await writeFile(join(root, ".env"), "SECRET=hidden\n");
+    await writeFile(join(root, ".env.example"), "SECRET=replace-me\n");
+    const files = await listProjectFiles(root);
+    assert.deepEqual(files.map((file) => file.path), [".env.example", "src/index.ts"]);
+    assert.match((await readProjectFile(root, "src/index.ts")).content, /ready/);
+    await assert.rejects(() => readProjectFile(root, ".env"), /excluded/);
+    await assert.rejects(() => readProjectFile(root, "../outside"), /outside/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
 
 test("doctor reports an undocumented environment key without reading any secret value", async () => {
   const root = await mkdtemp(join(tmpdir(), "coderevive-doctor-"));

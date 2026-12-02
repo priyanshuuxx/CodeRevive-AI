@@ -11,6 +11,7 @@ This is the working feature ledger for the ProjectDoctor AI master prompt. A che
 - [x] Read-only GitHub OAuth, repository and branch selection, archive import, and static analysis.
 - [x] Read-only GitHub API smoke check confirmed repository listing through the connected account (aggregate count only; no repository names logged).
 - [x] Static JavaScript/TypeScript project inventory, compiler-backed TypeScript/JavaScript parser diagnostics, package scripts/dependencies, route hints, environment references, TODO/FIXME, empty-function and redacted secret-pattern findings, and relative import graph.
+- [x] Ownership-checked read-only project file explorer with traversal protection and exclusions for secrets, private keys, generated/dependency directories, binary content, and oversized files.
 - [x] Relative dependency graph includes side-effect imports and reports actual circular paths when found.
 - [x] Static security review patterns flag dynamic evaluation, HTML injection sinks, and shell execution with medium confidence and redacted evidence; these are prompts for review, not verified vulnerabilities.
 - [x] Project manifest reports detected package managers, common frontend/backend entry points, PostgreSQL/MongoDB technology hints, and Prisma/Mongoose model names when present.
