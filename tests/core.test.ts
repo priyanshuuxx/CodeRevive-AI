@@ -10,7 +10,7 @@ import { inspectConfiguration } from "../server/lib/doctor.js";
 import { createUserStore, issueToken, requireUser, revokeSessionToken, type AuthenticatedRequest } from "../server/lib/auth.js";
 import { redactSensitiveText, retrieveFindingContext } from "../server/lib/retrieval.js";
 import { parsePublicGitHubUrl, validateRepositoryBranch } from "../server/lib/public-github.js";
-import { applyRepair, createRepairProposal, createRepairedArchive, generateRepairPatch, rollbackRepair } from "../server/lib/repair.js";
+import { applyRepair, createRepairProposal, createRepairedArchive, generateRepairPatch, rejectRepair, rollbackRepair } from "../server/lib/repair.js";
 
 test("doctor reports an undocumented environment key without reading any secret value", async () => {
   const root = await mkdtemp(join(tmpdir(), "coderevive-doctor-"));
@@ -234,5 +234,11 @@ test("repair proposals apply only to the working copy, check syntax, export safe
     const rolledBack = await rollbackRepair(projectRoot, workspace, repair.id);
     assert.equal(rolledBack.status, "rolled_back");
     assert.match(await readFile(join(workspace, "src.ts"), "utf8"), / = ;/);
+    const rejectedProposal = await createRepairProposal(projectRoot, workspace, finding, { file: "src.ts", replacement: "export const value: string = \"different\";\n", explanation: "Alternative proposal.", testSuggestions: [] });
+    const beforeRejection = await readFile(join(workspace, "src.ts"), "utf8");
+    const rejected = await rejectRepair(projectRoot, rejectedProposal.id);
+    assert.equal(rejected.status, "rejected");
+    assert.equal(await readFile(join(workspace, "src.ts"), "utf8"), beforeRejection);
+    await assert.rejects(() => applyRepair(projectRoot, workspace, rejectedProposal.id, 3), /pending proposal/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });

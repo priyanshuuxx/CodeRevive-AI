@@ -16,7 +16,7 @@ export type RepairRecord = {
   originalSha256: string;
   original: string;
   replacement: string;
-  status: "proposed" | "applied_unverified" | "verification_failed" | "rolled_back";
+  status: "proposed" | "rejected" | "applied_unverified" | "verification_failed" | "rolled_back";
   staticVerification?: { status: "passed" | "failed"; detail: string };
   createdAt: string;
   updatedAt: string;
@@ -107,6 +107,14 @@ export async function applyRepair(projectRoot: string, workspace: string, repair
 }
 
 async function saveAndReturn(projectRoot: string, repair: RepairRecord) { await saveRecord(projectRoot, repair); return repair; }
+
+export async function rejectRepair(projectRoot: string, repairId: string) {
+  const repair = JSON.parse(await readFile(recordPath(projectRoot, repairId), "utf8")) as RepairRecord;
+  if (repair.status !== "proposed") throw new Error("Only a pending proposal can be rejected.");
+  repair.status = "rejected";
+  await saveRecord(projectRoot, repair);
+  return repair;
+}
 
 export async function rollbackRepair(projectRoot: string, workspace: string, repairId: string) {
   const repair = JSON.parse(await readFile(recordPath(projectRoot, repairId), "utf8")) as RepairRecord;

@@ -72,7 +72,7 @@ All six phases are partially implemented. Zero phases meet every acceptance requ
 | Isolated repair workspace. | completed |
 | Before-and-after comparison. | untested |
 | Fix approval. | completed |
-| Fix rejection. | pending |
+| Fix rejection. | completed |
 | Rollback. | completed |
 | Automatic verification. | partial |
 | Regression testing. | pending |
@@ -98,7 +98,7 @@ All six phases are partially implemented. Zero phases meet every acceptance requ
 
 ## Counts
 
-{'completed': 6, 'partial': 22, 'untested': 12, 'pending': 22}
+{'completed': 7, 'partial': 22, 'untested': 12, 'pending': 21}
 
 ## Verification evidence
 
@@ -117,7 +117,7 @@ All six phases are partially implemented. Zero phases meet every acceptance requ
 - Dependency installation, monorepo execution, ephemeral databases, cancellation and resilient persisted runtime jobs.
 - Browser agent, Playwright interaction evidence, API testing, generated executable tests, k6, accessibility and dedicated security tool integrations.
 - Multi-agent orchestration, assistant, complete architecture graph and database/business-logic/future-failure analysis.
-- Explicit repair rejection, automatic repair verification with regression evidence and impact analysis.
+- Automatic repair verification with regression evidence and impact analysis.
 - Complete malicious-input, ownership, concurrency and end-to-end fixtures.
 
 ## Deployment blockers

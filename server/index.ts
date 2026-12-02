@@ -24,7 +24,7 @@ import { investigateFinding } from "./lib/investigate.js";
 import { aiProviderStatus, investigateWithGemini } from "./lib/ai.js";
 import { generateRepairWithGemini } from "./lib/ai.js";
 import { redactSensitiveText, retrieveFindingContext } from "./lib/retrieval.js";
-import { applyRepair, createRepairProposal, createRepairedArchive, generateRepairPatch, listRepairProposals, readRepairSource, rollbackRepair } from "./lib/repair.js";
+import { applyRepair, createRepairProposal, createRepairedArchive, generateRepairPatch, listRepairProposals, readRepairSource, rejectRepair, rollbackRepair } from "./lib/repair.js";
 import { createGitHubStore, githubConfigured } from "./lib/github.js";
 import { downloadPublicGitHubArchive, validateRepositoryBranch } from "./lib/public-github.js";
 
@@ -266,6 +266,13 @@ app.post("/api/projects/:projectId/repairs/:repairId/approve", requireUser, asyn
     if (database) await database.saveProject({ projectId: project.projectId, ownerId: request.user!.id, source: updated.source, status: updated.status, name: result.manifest.projectName, manifest: result.manifest });
     response.json({ repair: result.repair, fullyVerified: false, manifest: result.manifest });
   } catch (error) { response.status(409).json({ error: error instanceof Error ? error.message : "Could not apply this repair." }); }
+});
+app.post("/api/projects/:projectId/repairs/:repairId/reject", requireUser, async (request: AuthenticatedRequest, response) => {
+  try {
+    const project = await ownedProject(request); if (!project) return response.status(404).json({ error: "Project not found." });
+    const repair = await rejectRepair(join(storageRoot, project.projectId), String(request.params.repairId));
+    response.json({ repair });
+  } catch (error) { response.status(409).json({ error: error instanceof Error ? error.message : "Could not reject this repair." }); }
 });
 app.post("/api/projects/:projectId/repairs/:repairId/rollback", requireUser, async (request: AuthenticatedRequest, response) => {
   try {
