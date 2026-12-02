@@ -30,7 +30,7 @@ This is the working feature ledger for the ProjectDoctor AI master prompt. A che
 
 ## Partially implemented
 
-- [ ] Authentication: registration/login, password hashing, expiring JWTs, password-reset token generation, profile email update, normal logout, account deletion, and token revocation exist; email delivery is console-only by default. Persistent database-backed session storage remains.
+- [x] Authentication: registration/login, password hashing, expiring JWTs, password-reset tokens, profile email update, logout, account deletion, and token revocation exist. PostgreSQL persists production account and revocation records; the local JSON fallback remains for tests and database-free development. Email delivery is console-only unless SMTP is configured.
 - [ ] Project manifest: common package-based projects are inspected. AST parsing, full framework adapters, database schema/query analysis, file explorer, and robust language coverage remain.
 - [ ] GitHub: OAuth repository import plus public URL import with commit pinning are available. Explicit resync and token revocation UX remain.
 - [x] Queue: a separate BullMQ worker reruns only the platform's static analyzer. Queue status and actual job stages/results are available to the UI; arbitrary imported code is never executed by this worker.

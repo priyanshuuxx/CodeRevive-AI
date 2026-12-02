@@ -9,7 +9,7 @@ All six phases are partially implemented. Zero phases meet every acceptance requ
 | Feature | Status |
 |---|---|
 | Project structure. | completed |
-| Authentication. | partial |
+| Authentication. | completed |
 | Dashboard. | untested |
 | PostgreSQL. | untested |
 | Prisma. | partial |
@@ -98,7 +98,7 @@ All six phases are partially implemented. Zero phases meet every acceptance requ
 
 ## Counts
 
-{'completed': 8, 'partial': 21, 'untested': 12, 'pending': 21}
+{'completed': 9, 'partial': 20, 'untested': 12, 'pending': 21}
 
 ## Verification evidence
 
@@ -113,7 +113,7 @@ All six phases are partially implemented. Zero phases meet every acceptance requ
 ## Concrete remaining requirements
 
 - File explorer, folder import, upload cancellation and explicit GitHub resync.
-- Complete account/session persistence and lifecycle database relationships. Current Prisma project metadata storage coexists with filesystem accounts and artifacts.
+- Complete lifecycle database relationships and durable artifact storage. Project metadata and account/session records use PostgreSQL; uploaded workspaces and GitHub tokens still require durable object storage for restart-safe production use.
 - Dependency installation, monorepo execution, ephemeral databases, cancellation and resilient persisted runtime jobs.
 - Browser agent, Playwright interaction evidence, API testing, generated executable tests, k6, accessibility and dedicated security tool integrations.
 - Multi-agent orchestration, assistant, complete architecture graph and database/business-logic/future-failure analysis.

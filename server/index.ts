@@ -32,9 +32,9 @@ const root = process.env.PROJECT_ROOT || join(dirname(fileURLToPath(import.meta.
 const storageRoot = join(root, ".runtime", "projects");
 const stagingRoot = join(root, ".runtime", "staging");
 const accountRoot = join(root, ".runtime", "accounts");
-const accounts = createUserStore(accountRoot);
-const github = createGitHubStore(accountRoot);
 const database = createDatabase();
+const accounts = createUserStore(accountRoot, database?.authPersistence);
+const github = createGitHubStore(accountRoot);
 const scanQueue = createScanQueue();
 const dynamicScans = new Map<string, { projectId: string; ownerId: string; status: "active" | "completed" | "failed"; createdAt: number; result?: ExecutionResult; error?: string }>();
 const app = express();
@@ -97,7 +97,7 @@ app.get("/api/github/repositories", requireUser, async (request: AuthenticatedRe
 app.get("/api/github/repositories/:owner/:repo/branches", requireUser, async (request: AuthenticatedRequest, response, next) => { try { response.json(await github.branches(request.user!.id, `${request.params.owner}/${request.params.repo}`)); } catch (error) { next(error); } });
 const accountSchema = z.object({ email: z.string().email(), password: z.string().min(12).max(128) });
 app.post("/api/auth/register", async (request, response, next) => { try { const input = accountSchema.parse(request.body); const user = await accounts.register(input.email, input.password); response.status(201).json({ user, token: issueToken(user) }); } catch (error) { next(error); } });
-app.post("/api/auth/login", async (request, response, next) => { try { const input = accountSchema.parse(request.body); const user = await accounts.login(input.email, input.password); response.json({ user, token: issueToken(user) }); } catch (error) { next(error); } });
+app.post("/api/auth/login", async (request, response, next) => { try { const input = accountSchema.parse(request.body); const user = await accounts.login(input.email, input.password); response.json({ user, token: issueToken(user) }); } catch (error) { if (error instanceof Error && error.message === "Invalid email or password.") response.status(401).json({ error: error.message }); else next(error); } });
 app.put("/api/account/profile", requireUser, async (request: AuthenticatedRequest, response, next) => {
   try {
     const input = z.object({ email: z.string().email(), password: z.string().min(12).max(128) }).parse(request.body);
