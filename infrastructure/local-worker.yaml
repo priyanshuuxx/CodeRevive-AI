@@ -1,0 +1,31 @@
+minimumLimaVersion: 2.0.0
+base:
+  - template:_images/ubuntu-24.04
+vmType: vz
+cpus: 2
+memory: 3GiB
+disk: 12GiB
+mounts: []
+ssh:
+  forwardAgent: false
+containerd:
+  system: false
+  user: false
+portForwards:
+  - guestPortRange: [1, 65535]
+    ignore: true
+propagateProxyEnv: false
+provision:
+  - mode: system
+    script: |
+      #!/bin/sh
+      set -eu
+      sed -i "s|http://ports.ubuntu.com|https://ports.ubuntu.com|g" /etc/apt/sources.list.d/ubuntu.sources
+      apt-get -o Acquire::Retries=3 -o Acquire::https::Timeout=30 update
+      apt-get -o Acquire::Retries=3 -o Acquire::https::Timeout=30 install -y docker.io ca-certificates curl gnupg
+      curl -fsSL https://gvisor.dev/archive.key | gpg --dearmor --yes -o /usr/share/keyrings/gvisor-archive-keyring.gpg
+      echo "deb [arch=arm64 signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" > /etc/apt/sources.list.d/gvisor.list
+      apt-get -o Acquire::Retries=3 -o Acquire::https::Timeout=30 update
+      apt-get -o Acquire::Retries=3 -o Acquire::https::Timeout=30 install -y runsc
+      runsc install
+      systemctl restart docker

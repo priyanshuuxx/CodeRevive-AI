@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+.runtime
+.git
+.DS_Store
+node_modules
+dist
+src/generated/prisma
+coverage
+*.tsbuildinfo
+
+build-server

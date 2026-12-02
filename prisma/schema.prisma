@@ -1,0 +1,82 @@
+generator client {
+  provider = "prisma-client"
+  moduleFormat = "esm"
+  importFileExtension = "js"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum ProjectSource {
+  ARCHIVE
+  REPOSITORY
+  FOLDER
+}
+enum ProjectStatus {
+  INTAKE_COMPLETE
+  STATIC_ANALYSIS_COMPLETE
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+  BLOCKED
+}
+enum FindingStatus {
+  CONFIRMED
+  SUSPECTED
+  FIX_PROPOSED
+  FIX_APPLIED
+  FIX_VERIFIED
+  VERIFICATION_FAILED
+  MANUAL_REVIEW_REQUIRED
+  BLOCKED
+  UNSUPPORTED
+  DISMISSED
+}
+
+model User {
+  id           String    @id @default(uuid())
+  email        String    @unique
+  passwordHash String
+  createdAt    DateTime  @default(now())
+}
+
+model Project {
+  id        String   @id @db.Uuid
+  ownerId   String   @db.Uuid @map("owner_id")
+  name      String
+  source    String
+  status    String
+  manifest  Json
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([ownerId], map: "coderevive_projects_owner_id_idx")
+  @@map("coderevive_projects")
+}
+
+model Scan {
+  id        String   @id @default(uuid())
+  projectId String
+  mode      String
+  status    String
+  manifest  Json?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Finding {
+  id          String        @id @default(uuid())
+  projectId   String
+  status      FindingStatus @default(CONFIRMED)
+  severity    String
+  rule        String
+  file        String
+  line        Int
+  description String
+  evidence    String
+  suggestion  String
+  createdAt   DateTime      @default(now())
+}
