@@ -23,6 +23,14 @@ function uploadArchive(url: string, body: FormData, token: string, signal: Abort
   });
 }
 
+function describeIntakeError(error: unknown) {
+  const message = error instanceof Error ? error.message : "Could not prepare the project.";
+  if (message.includes("Symbolic links are not permitted")) {
+    return "This ZIP contains a symbolic link (often inside node_modules, .venv, or a linked folder). Upload a source-only ZIP without node_modules, .git, build output, virtual environments, or shortcut/link files.";
+  }
+  return message;
+}
+
 export default function App() {
   const [session, setSession] = useState<Session | null>(() => { try { return JSON.parse(localStorage.getItem("coderevive-session") ?? "null") as Session | null; } catch { return null; } });
   const [profileEmail, setProfileEmail] = useState(() => session?.user.email ?? "");
@@ -53,6 +61,7 @@ export default function App() {
   const [findingQuery, setFindingQuery] = useState("");
   const [findingSeverity, setFindingSeverity] = useState<"all" | "low" | "medium">("all");
   const [findingPage, setFindingPage] = useState(0);
+  const [reportMode, setReportMode] = useState<"beginner" | "developer">("beginner");
   const [isDragging, setIsDragging] = useState(false);
   const [intakeBusy, setIntakeBusy] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number>();
@@ -95,11 +104,15 @@ export default function App() {
       if (!response.ok) throw new Error(payload.error ?? "Could not prepare the project.");
       setProject(payload);
       void refreshProjects();
-      setNotice(source === "archive" ? `Project ${payload.projectId?.slice(0, 8)} is preserved and ready for isolated analysis.` : `Imported ${payload.manifest.projectName} for static analysis. Commit: ${(payload as AnalyzedProject & { commit?: string }).commit ?? "not reported"}.`);
+      const skippedLinks = payload.skippedSymbolicLinks ?? 0;
+      const skippedEntries = payload.skippedIgnoredEntries ?? 0;
+      const linkNotice = skippedLinks ? ` ${skippedLinks} symbolic link${skippedLinks === 1 ? " was" : "s were"} safely ignored.` : "";
+      const ignoredNotice = skippedEntries ? ` ${skippedEntries} generated or dependency entr${skippedEntries === 1 ? "y was" : "ies were"} skipped.` : "";
+      setNotice(source === "archive" ? `Project ${payload.projectId?.slice(0, 8)} is preserved and ready for isolated analysis.${linkNotice}${ignoredNotice}` : `Imported ${payload.manifest.projectName} for static analysis. Commit: ${(payload as AnalyzedProject & { commit?: string }).commit ?? "not reported"}.${linkNotice}${ignoredNotice}`);
     } catch (caught) {
       setNotice(undefined);
       if (caught instanceof DOMException && caught.name === "AbortError") setNotice("Project intake cancelled.");
-      else setError(caught instanceof Error ? caught.message : "Could not prepare the project.");
+      else setError(describeIntakeError(caught));
     } finally { setIntakeBusy(false); setUploadProgress(undefined); intakeController.current = undefined; }
   };
   const cancelIntake = () => intakeController.current?.abort();
@@ -379,7 +392,7 @@ export default function App() {
 
             {source === "archive" ? <div className={`dropzone ${isDragging ? "dragging" : ""}`} onDragOver={(event) => { event.preventDefault(); setIsDragging(true); }} onDragLeave={() => setIsDragging(false)} onDrop={dropFile} onClick={() => picker.current?.click()} role="button" tabIndex={0} onKeyDown={(event) => event.key === "Enter" && picker.current?.click()}>
               <input ref={picker} type="file" accept=".zip,application/zip" onChange={chooseFile} />
-              {file ? <><span className="file-icon">▣</span><strong>{file.name}</strong><small>{formatBytes(file.size)} · Ready for intake</small><button onClick={(event) => { event.stopPropagation(); setFile(undefined); }} className="remove">Remove</button></> : <><span className="upload-icon">↥</span><strong>Drop your project here</strong><small>or <u>browse files</u> to choose a ZIP archive</small><small className="muted">Maximum size 500 MB · ZIP files only</small></>}
+              {file ? <><span className="file-icon">▣</span><strong>{file.name}</strong><small>{formatBytes(file.size)} · Ready for intake</small><button onClick={(event) => { event.stopPropagation(); setFile(undefined); }} className="remove">Remove</button></> : <><span className="upload-icon">↥</span><strong>Drop your project here</strong><small>or <u>browse files</u> to choose a ZIP archive</small><small className="muted">Maximum size 500 MB · Source-only ZIPs: exclude node_modules, .git, .venv, build output, and shortcut/link files.</small></>}
             </div> : <div className="repository">
               <span>Import a public repository without connecting GitHub</span>
               <label>Repository URL<input type="url" value={repositoryUrl} onChange={(event) => setRepositoryUrl(event.target.value)} placeholder="https://github.com/owner/repository" /></label>
@@ -412,6 +425,8 @@ export default function App() {
             </div>)}
           </div>}
           <div className="results-header"><div><span className="eyebrow">ANALYSIS COMPLETE</span><h2>{project.manifest.projectName}</h2><p>Static analysis is complete. Build and test checks run only when you start the isolated gVisor worker.</p>{scanStatus?.projectId === project.projectId && <p className="scan-live" role="status">Scan: {scanStatus.status}{scanStatus.progress?.stage ? ` · ${scanStatus.progress.stage.replace(/_/g, " ")}` : ""}{scanStatus.result ? " · completed with recorded evidence" : ""}{scanStatus.error ? ` · ${scanStatus.error}` : ""}</p>}</div><div className="result-actions"><button className="secondary" onClick={() => void runStaticScan()} disabled={scanStatus?.projectId === project.projectId && ["waiting", "active", "queued"].includes(scanStatus.status)}>Run static scan again</button><button className="secondary" onClick={() => void runHardenedChecks()} disabled={scanStatus?.projectId === project.projectId && ["waiting", "active", "queued"].includes(scanStatus.status)}>Run isolated build and tests</button>{project.source === "repository" && <button className="secondary" disabled={resyncBusy} onClick={() => void resyncProject()}>{resyncBusy ? "Synchronizing…" : "Sync repository"}</button>}<span className="analysis-state">gVisor worker</span><button onClick={() => download("report")}>Download report</button><button onClick={() => download("pdf")}>Download PDF</button><button onClick={() => download("json")}>Export JSON</button><button onClick={() => download("findings")}>Export findings CSV</button><button onClick={() => download("original")}>Download original</button>{repairs.some((repair) => repair.status === "applied_unverified" || repair.status === "verified") && <button onClick={() => download("repaired")}>Download repaired ZIP</button>}</div></div>
+          <div className="report-mode" role="group" aria-label="Report mode"><button className={reportMode === "beginner" ? "selected" : "secondary"} onClick={() => setReportMode("beginner")}>Beginner mode</button><button className={reportMode === "developer" ? "selected" : "secondary"} onClick={() => setReportMode("developer")}>Developer mode</button></div>
+          {project.manifest.summary && <section className="health-dashboard"><div className="health-score"><strong>{project.manifest.summary.healthScore}</strong><span>Health score / 100</span><small>{project.manifest.summary.basis}</small></div><div><h3>{reportMode === "beginner" ? "What this report means" : "Verification status"}</h3><p>{reportMode === "beginner" ? "This score reflects confirmed static checks only. It does not claim that the application has been run or that every bug has been found." : project.manifest.summary.deploymentReadiness.detail}</p><div className="chips"><span>Passed {project.manifest.summary.counts.passed}</span><span>Warnings {project.manifest.summary.counts.warnings}</span><span>Medium {project.manifest.summary.counts.medium}</span><span>Unverified {project.manifest.summary.counts.unverified}</span></div></div><div><h3>Top priorities</h3>{project.manifest.summary.topPriorities.length ? project.manifest.summary.topPriorities.map(item => <p key={item.id}><strong>{item.description}</strong><small>{item.file}:{item.line}</small></p>) : <p>No medium-severity static findings were confirmed.</p>}</div></section>}
           <div className="metrics"><div><b>{project.manifest.fileCount.toLocaleString()}</b><span>archive files</span></div><div><b>{project.manifest.analyzedSourceFiles.toLocaleString()}</b><span>source files analyzed</span></div><div><b>{project.manifest.linesOfCode.toLocaleString()}</b><span>lines of code</span></div><div><b>{project.manifest.testFiles.toLocaleString()}</b><span>test files found</span></div><div><b>{project.manifest.endpoints.length}</b><span>API endpoints found</span></div></div>
           <div className="result-block file-explorer"><div className="section-heading"><div><h3>Project files</h3><p>Read-only working-copy explorer. Secret, generated, dependency, binary, and oversized files are excluded.</p></div><span>{projectFiles.length} visible</span></div>{projectFiles.length ? <div className="file-explorer-grid"><div className="file-list">{projectFiles.map((item) => <button className={selectedProjectFile?.path === item.path ? "selected" : ""} key={item.path} onClick={() => void openProjectFile(item.path)}><code>{item.path}</code><small>{formatBytes(item.size)}</small></button>)}</div><div className="file-preview">{selectedProjectFile ? <><div><strong>{selectedProjectFile.path}</strong><small>{formatBytes(selectedProjectFile.size)}</small></div><pre>{selectedProjectFile.content}</pre></> : <p className="empty">Choose a file to inspect its current working-copy content.</p>}</div></div> : <p className="empty">No safe text files are available for preview.</p>}</div>
           <div className="results-grid">

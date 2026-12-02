@@ -5,7 +5,7 @@ export type ReportProject = {
   importedAt: string;
   originalPreserved: boolean;
   manifest: {
-    projectName: string; fileCount: number; analyzedSourceFiles: number; linesOfCode: number; languages: string[]; frameworks: string[]; dependencies: string[]; scripts: Record<string, string>; testFiles: number; endpoints: { method: string; path: string; file: string; line: number }[]; environmentVariables: string[]; findings: { id: string; severity: string; rule: string; file: string; line: number; description: string; evidence: string; suggestion: string; confidence: string }[]; execution: { mode: string; reason: string; lastRun?: { checks: { id: string; status: string; detail: string }[] } };
+    projectName: string; fileCount: number; analyzedSourceFiles: number; linesOfCode: number; languages: string[]; frameworks: string[]; dependencies: string[]; scripts: Record<string, string>; testFiles: number; endpoints: { method: string; path: string; file: string; line: number }[]; environmentVariables: string[]; findings: { id: string; severity: string; rule: string; file: string; line: number; description: string; evidence: string; suggestion: string; confidence: string }[]; summary?: { healthScore: number; basis: string; counts: { critical: number; high: number; medium: number; low: number; passed: number; warnings: number; skipped: number; unverified: number }; deploymentReadiness: { status: string; detail: string } }; execution: { mode: string; reason: string; lastRun?: { checks: { id: string; status: string; detail: string }[] } };
   };
 };
 
@@ -33,6 +33,14 @@ export function createEngineeringReport(project: ReportProject, repairs: { file:
 - **Mode:** ${manifest.execution.mode}
 - **Status:** ${project.status}
 - **Execution note:** ${manifest.execution.reason}
+
+## Executive summary
+
+${manifest.summary ? `- **Project health:** ${manifest.summary.healthScore}/100
+- **Confirmed static findings:** ${manifest.summary.counts.medium} medium, ${manifest.summary.counts.low} low; critical/high severity are not claimed without evidence.
+- **Passed configuration checks:** ${manifest.summary.counts.passed}; **warnings:** ${manifest.summary.counts.warnings}; **unverified findings:** ${manifest.summary.counts.unverified}.
+- **Deployment readiness:** ${manifest.summary.deploymentReadiness.status.replace(/_/g, " ")} — ${manifest.summary.deploymentReadiness.detail}
+- **Score rule:** ${manifest.summary.basis}` : "Health score and readiness were not available for this historical analysis. Re-run static analysis to generate them."}
 
 ## Project manifest
 

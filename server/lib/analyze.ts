@@ -4,13 +4,14 @@ import ts from "typescript";
 import { inspectConfiguration } from "./doctor.js";
 import { redactSensitiveText } from "./retrieval.js";
 
-const ignored = new Set(["node_modules", ".git", "dist", "build", "coverage", ".cache", ".next", "vendor"]);
-const sourceExtensions = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json", ".css", ".html", ".md", ".yml", ".yaml", ".prisma"]);
+const ignored = new Set(["node_modules", ".git", "dist", "build", "coverage", ".cache", ".next", "vendor", "__MACOSX", ".venv", "venv", "generated"]);
+const sourceExtensions = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json", ".css", ".html", ".yml", ".yaml", ".prisma"]);
+const diagnosticExtensions = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".prisma"]);
 type Finding = { id: string; severity: "low" | "medium"; rule: string; file: string; line: number; description: string; evidence: string; suggestion: string; confidence: "high" | "medium" };
 
 async function walk(root: string, current = root, output: string[] = []): Promise<string[]> {
   for (const entry of await readdir(current, { withFileTypes: true })) {
-    if (ignored.has(entry.name)) continue;
+    if (ignored.has(entry.name) || entry.name === ".DS_Store" || entry.name.startsWith("._")) continue;
     const full = join(current, entry.name);
     if (entry.isDirectory()) await walk(root, full, output);
     else if (entry.isFile() && (sourceExtensions.has(`.${entry.name.split(".").pop()}`) || /^\.env\.(?:example|sample|template)$/.test(entry.name))) output.push(full);
@@ -46,6 +47,7 @@ export async function analyzeProject(root: string, extractedFileCount: number) {
     const info = await stat(file);
     if (info.size > 2 * 1024 * 1024) continue;
     const content = await readFile(file, "utf8");
+    if (content.includes("\u0000")) continue;
     linesOfCode += content.split("\n").filter((line) => line.trim() && !line.trim().startsWith("//")).length;
     if (/\.[cm]?[jt]sx?$/i.test(rel)) {
       const scriptKind = /\.tsx$/i.test(rel) ? ts.ScriptKind.TSX : /\.jsx$/i.test(rel) ? ts.ScriptKind.JSX : /\.tsx?$/i.test(rel) ? ts.ScriptKind.TS : ts.ScriptKind.JS;
@@ -78,7 +80,7 @@ export async function analyzeProject(root: string, extractedFileCount: number) {
     }
     if (/\.prisma$/i.test(rel)) for (const match of content.matchAll(/^\s*model\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{/gm)) databaseModels.add(match[1]);
     if (/\.[cm]?[jt]sx?$/i.test(rel)) for (const match of content.matchAll(/\bmongoose\.model\s*\(\s*["']([A-Za-z_][A-Za-z0-9_]*)["']/g)) databaseModels.add(match[1]);
-    for (const match of content.matchAll(/(?:from\s*|import\s*(?:\(\s*)?|require\s*\()\s*["'](\.{1,2}\/[^"']+)["']/g)) {
+    if (diagnosticExtensions.has(extension)) for (const match of content.matchAll(/(?:from\s*|import\s*(?:\(\s*)?|require\s*\()\s*["'](\.{1,2}\/[^"']+)["']/g)) {
       const base = join(dirname(rel), match[1]).replaceAll("\\", "/");
       const normalized = base.split("/").reduce<string[]>((parts, item) => { if (!item || item === ".") return parts; if (item === "..") parts.pop(); else parts.push(item); return parts; }, []).join("/");
       const candidates = [normalized, ...[".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json"].map((extension) => normalized + extension), ...["index.ts", "index.tsx", "index.js", "index.jsx"].map((entry) => `${normalized}/${entry}`)];
@@ -88,14 +90,14 @@ export async function analyzeProject(root: string, extractedFileCount: number) {
     }
     for (const match of content.matchAll(/process\.env\.([A-Z][A-Z0-9_]*)|import\.meta\.env\.([A-Z][A-Z0-9_]*)/g)) environmentVariables.add(match[1] || match[2]);
     for (const match of content.matchAll(/\b(?:app|router)\.(get|post|put|patch|delete)\s*\(\s*["'`]([^"'`]+)["'`]/g)) endpoints.push({ method: match[1].toUpperCase(), path: match[2], file: rel, line: lineOf(content, match.index ?? 0) });
-    for (const match of content.matchAll(/\b(TODO|FIXME)\b[:\s-]*(.*)/g)) {
+    if (diagnosticExtensions.has(extension)) for (const match of content.matchAll(/\b(TODO|FIXME)\b[:\s-]*(.*)/g)) {
       const line = content.split("\n")[lineOf(content, match.index ?? 0) - 1] ?? "";
       // Ignore the detector's own regex literals; a finding needs a source comment or text marker.
       if (line.includes("matchAll(/") || !/(?:\/\/|\/\*|#|<!--)\s*(?:TODO|FIXME)\b/.test(line)) continue;
       findings.push({ id: `todo-${findings.length + 1}`, severity: "low", rule: "maintenance-marker", file: rel, line: lineOf(content, match.index ?? 0), description: `${match[1]} marker requires review.`, evidence: match[0].trim().slice(0, 240), suggestion: "Resolve the item or replace it with a tracked issue reference.", confidence: "high" });
     }
-    for (const match of content.matchAll(/(?:function\s+\w+\s*\([^)]*\)|\([^)]*\)\s*=>)\s*\{\s*\}/g)) findings.push({ id: `empty-${findings.length + 1}`, severity: "medium", rule: "suspicious-empty-function", file: rel, line: lineOf(content, match.index ?? 0), description: "Empty function body may represent incomplete behavior.", evidence: match[0].slice(0, 240), suggestion: "Implement the intended behavior or document why this callback is intentionally empty.", confidence: "high" });
-    for (const match of content.matchAll(/(?:API[_-]?KEY|SECRET|PASSWORD|TOKEN)\s*[:=]\s*["']([^"'\s]{12,})["']/gi)) {
+    if (diagnosticExtensions.has(extension)) for (const match of content.matchAll(/(?:function\s+\w+\s*\([^)]*\)|\([^)]*\)\s*=>)\s*\{\s*\}/g)) findings.push({ id: `empty-${findings.length + 1}`, severity: "medium", rule: "suspicious-empty-function", file: rel, line: lineOf(content, match.index ?? 0), description: "Empty function body may represent incomplete behavior.", evidence: match[0].slice(0, 240), suggestion: "Implement the intended behavior or document why this callback is intentionally empty.", confidence: "high" });
+    if (diagnosticExtensions.has(extension)) for (const match of content.matchAll(/(?:API[_-]?KEY|SECRET|PASSWORD|TOKEN)\s*[:=]\s*["']([^"'\s]{12,})["']/gi)) {
       const candidate = match[1];
       if (/^(?:process\.env|import\.meta\.env)/.test(candidate)) continue;
       findings.push({ id: `secret-${findings.length + 1}`, severity: "medium", rule: "possible-hardcoded-secret", file: rel, line: lineOf(content, match.index ?? 0), description: "Potential hardcoded credential requires review.", evidence: `${match[0].slice(0, Math.min(match[0].length - candidate.length, 80))}[REDACTED]`, suggestion: "Move the value to a secret manager or environment variable, rotate it if it is active, and remove it from version control.", confidence: "high" });
@@ -105,7 +107,7 @@ export async function analyzeProject(root: string, extractedFileCount: number) {
       { rule: "dom-html-injection-sink", pattern: /(?:\.innerHTML\s*=|dangerouslySetInnerHTML\s*=)/g, description: "HTML injection sink requires review of the value's trust and escaping.", suggestion: "Prefer text APIs or sanitize untrusted HTML with a maintained sanitizer." },
       { rule: "shell-command-execution", pattern: /\b(?:exec|execSync)\s*\(/g, description: "Shell command execution requires review of how command input is validated.", suggestion: "Prefer argument-array process APIs and strict allowlists; never concatenate untrusted input into a command." },
     ];
-    for (const item of securityPatterns) for (const match of content.matchAll(item.pattern)) {
+    if (diagnosticExtensions.has(extension)) for (const item of securityPatterns) for (const match of content.matchAll(item.pattern)) {
       const line = lineOf(content, match.index ?? 0);
       const evidence = content.split("\n")[line - 1] ?? match[0];
       findings.push({ id: `${item.rule}-${findings.length + 1}`, severity: "medium", rule: item.rule, file: rel, line, description: item.description, evidence: redactSensitiveText(evidence.trim().slice(0, 240)), suggestion: item.suggestion, confidence: "medium" });
@@ -191,5 +193,10 @@ export async function analyzeProject(root: string, extractedFileCount: number) {
     seenCycles.add(key);
     cycles.push(cycle.map((item) => item.replace(/^file:/, "")));
   }
-  return { projectName: packageName, fileCount: extractedFileCount, analyzedSourceFiles: files.length, linesOfCode, languages: [...languages], frameworks: [...frameworks], packageManagers, entryPoints, databaseModels: [...databaseModels], dependencies, scripts, testFiles, endpoints, environmentVariables: [...environmentVariables], findings, compilerDiagnostics, architecture: { nodes: architectureNodes, edges: architectureEdges, cycles }, doctor, execution: { mode: "static_only", reason: "Dynamic execution is disabled until a hardened isolated worker is configured." } };
+  const uniqueFindings = findings.filter((finding, index, all) => all.findIndex((item) => item.rule === finding.rule && item.file === finding.file && item.line === finding.line) === index);
+  const medium = uniqueFindings.filter((finding) => finding.severity === "medium").length;
+  const low = uniqueFindings.filter((finding) => finding.severity === "low").length;
+  const healthScore = Math.max(0, 100 - medium * 8 - low * 2 - doctor.summary.warning * 2);
+  const summary = { healthScore, basis: "100 minus 8 points per medium static finding, 2 per low finding, and 2 per configuration warning. Runtime checks are not included until executed.", counts: { critical: 0, high: 0, medium, low, passed: doctor.summary.pass, warnings: doctor.summary.warning, skipped: 1, unverified: uniqueFindings.filter((finding) => finding.confidence !== "high").length }, topPriorities: uniqueFindings.filter((finding) => finding.severity === "medium").slice(0, 5).map((finding) => ({ id: finding.id, description: finding.description, file: finding.file, line: finding.line })), deploymentReadiness: { status: "insufficient_evidence", detail: "Build, browser, dependency and runtime checks must be recorded in the isolated worker before deployment readiness can be assessed." } };
+  return { projectName: packageName, fileCount: extractedFileCount, analyzedSourceFiles: files.length, linesOfCode, languages: [...languages], frameworks: [...frameworks], packageManagers, entryPoints, databaseModels: [...databaseModels], dependencies, scripts, testFiles, endpoints, environmentVariables: [...environmentVariables], findings: uniqueFindings, compilerDiagnostics, architecture: { nodes: architectureNodes, edges: architectureEdges, cycles }, doctor, summary, execution: { mode: "static_only", reason: "Dynamic execution is disabled until a hardened isolated worker is configured." } };
 }
