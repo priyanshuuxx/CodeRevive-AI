@@ -18,6 +18,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run prisma:generate
+        env:
+          # Client generation reads Prisma's config but does not connect to a database.
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/coderevive
       - run: npm test
       - run: npm run check:server
       - run: npm run build:production
