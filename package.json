@@ -11,6 +11,8 @@
     "dev:full": "npm run server & npm run dev",
     "check:server": "tsc -p tsconfig.server.json",
     "test": "node --import tsx --test tests/*.test.ts",
+    "verify:rag": "tsx scripts/verify-local-rag.ts",
+    "verify:worker": "tsx scripts/verify-hardened-worker.ts",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "build": "tsc -b && vite build",
@@ -50,6 +52,7 @@
     "@types/nodemailer": "^8.0.2",
     "@types/pdfkit": "^0.17.7",
     "@types/pg": "^8.23.1",
+    "@types/react-dom": "^19.3.0",
     "@types/yauzl": "^3.4.0",
     "prisma": "7.10.1",
     "tsx": "^4.23.15"

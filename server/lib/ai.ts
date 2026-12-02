@@ -55,7 +55,11 @@ async function generateJson(prompt: string, maxTokens: number, timeoutMs: number
         : { contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", temperature: 0.2, maxOutputTokens: maxTokens } }),
       signal: controller.signal,
     });
-    if (!response.ok) throw new Error(response.status === 429 ? "AI provider rate limit reached; retry later." : `AI provider request failed with status ${response.status}.`);
+    if (!response.ok) {
+      if (response.status === 429) throw new Error("AI provider quota or rate limit reached; retry later. No result was saved.");
+      if (response.status === 503) throw new Error("AI provider is temporarily overloaded; retry later. No result was saved.");
+      throw new Error(`AI provider request failed with status ${response.status}.`);
+    }
     const payload = await response.json() as { candidates?: { content?: { parts?: { text?: string }[] } }[]; message?: { content?: string } };
     const text = provider === "ollama" ? payload.message?.content : payload.candidates?.[0]?.content?.parts?.map((part) => part.text ?? "").join("");
     if (!text) throw new Error("AI provider returned no structured result.");

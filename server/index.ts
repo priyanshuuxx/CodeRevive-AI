@@ -38,6 +38,7 @@ const accounts = createUserStore(accountRoot, database?.authPersistence);
 const github = createGitHubStore(accountRoot);
 const scanQueue = createScanQueue();
 const dynamicScans = new Map<string, { projectId: string; ownerId: string; status: "active" | "completed" | "failed"; createdAt: number; result?: ExecutionResult; error?: string }>();
+const aiRate = new Map<string, { count: number; expiresAt: number }>();
 const app = express();
 const upload = multer({
   dest: stagingRoot,
@@ -131,6 +132,24 @@ async function ownedProject(request: AuthenticatedRequest) {
   const project = await loadProject(storageRoot, projectId.data) as ReportProject & { ownerId?: string };
   if (project.ownerId !== request.user!.id || database && !await database.ownsProject(projectId.data, request.user!.id)) return undefined;
   return project;
+}
+function consumeAiRequest(userId: string, response: express.Response) {
+  const now = Date.now();
+  const windowMs = 10 * 60_000;
+  const limit = 6;
+  const current = aiRate.get(userId);
+  const entry = !current || current.expiresAt <= now
+    ? { count: 1, expiresAt: now + windowMs }
+    : { count: current.count + 1, expiresAt: current.expiresAt };
+  aiRate.set(userId, entry);
+  response.setHeader("RateLimit-Limit", String(limit));
+  response.setHeader("RateLimit-Remaining", String(Math.max(0, limit - entry.count)));
+  response.setHeader("RateLimit-Reset", String(Math.ceil(entry.expiresAt / 1000)));
+  if (aiRate.size > 10_000) for (const [key, value] of aiRate) if (value.expiresAt <= now) aiRate.delete(key);
+  if (entry.count <= limit) return true;
+  response.setHeader("Retry-After", String(Math.max(1, Math.ceil((entry.expiresAt - now) / 1000))));
+  response.status(429).json({ error: "AI request limit reached. Retry after the indicated cooldown; no provider request was sent." });
+  return false;
 }
 app.get("/api/projects/:projectId/files", requireUser, async (request: AuthenticatedRequest, response) => {
   try { const project = await ownedProject(request); if (!project) return response.status(404).json({ error: "Project not found." }); response.json(await listProjectFiles(join(storageRoot, project.projectId, "workspace"))); }
@@ -238,6 +257,7 @@ app.post("/api/projects/:projectId/findings/:findingId/ai-investigation", requir
     if (!project || !finding) return response.status(404).json({ error: "Finding not found." });
     const input = z.object({ consent: z.literal(true) }).safeParse(request.body);
     if (!input.success) return response.status(400).json({ error: "Explicit consent to send redacted source context to the configured AI provider is required." });
+    if (!consumeAiRequest(request.user!.id, response)) return;
     if (!(await aiProviderStatus()).configured) return response.status(503).json({ error: "AI provider is not configured or its local model is unavailable." });
     const workspace = join(storageRoot, project.projectId, "workspace");
     const { context, retrieval } = await semanticContext(workspace, request.user!.id, project.projectId, finding);
@@ -251,6 +271,7 @@ app.post("/api/projects/:projectId/findings/:findingId/repairs", requireUser, as
     if (!project || !finding) return response.status(404).json({ error: "Finding not found." });
     const input = z.object({ consent: z.literal(true) }).safeParse(request.body);
     if (!input.success) return response.status(400).json({ error: "Explicit consent to send redacted source code to the configured AI provider is required." });
+    if (!consumeAiRequest(request.user!.id, response)) return;
     if (!(await aiProviderStatus()).configured) return response.status(503).json({ error: "AI repair is unavailable because the provider or local model is not configured." });
     if (project.manifest.findings.some((item) => item.file === finding.file && item.rule === "possible-hardcoded-secret")) return response.status(409).json({ error: "AI repair is disabled for files with a possible hardcoded secret. Review and rotate the value before sharing this file." });
     const rawSource = await readRepairSource(join(storageRoot, project.projectId, "workspace"), finding.file);
@@ -373,7 +394,7 @@ app.post("/api/projects/intake/archive", requireUser, upload.single("archive"), 
     await copyFile(originalPath, workingPath);
     const extraction = await extractSafely(workingPath, join(projectRoot, "workspace"));
     const manifest = await analyzeProject(join(projectRoot, "workspace"), extraction.fileCount);
-    const project = { projectId, ownerId: request.user?.id, source: "archive", status: "static_analysis_complete", importedAt: new Date().toISOString(), originalPreserved: true, manifest };
+    const project = { projectId, ownerId: request.user?.id, source: "archive", status: "static_analysis_complete", importedAt: new Date().toISOString(), originalPreserved: true, skippedSymbolicLinks: extraction.skippedSymbolicLinks, skippedIgnoredEntries: extraction.skippedIgnoredEntries, manifest };
     await saveProject(storageRoot, projectId, project);
     if (database && project.ownerId) await database.saveProject({ projectId, ownerId: project.ownerId, source: project.source, status: project.status, name: manifest.projectName, manifest });
     response.status(201).json(project);
@@ -412,7 +433,7 @@ app.post("/api/projects/intake/repository", requireUser, async (request: Authent
     await writeFile(archivePath, archive); await copyFile(archivePath, workingPath);
     const extraction = await extractSafely(workingPath, join(projectRoot, "workspace"));
     const manifest = await analyzeProject(join(projectRoot, "workspace"), extraction.fileCount);
-    const project = { projectId, ownerId: request.user!.id, source: "repository", repository, branch, importMode: privateInput.success ? "authorized" : "public", ...(commit ? { commit } : {}), status: "static_analysis_complete", importedAt: new Date().toISOString(), originalPreserved: true, manifest };
+    const project = { projectId, ownerId: request.user!.id, source: "repository", repository, branch, importMode: privateInput.success ? "authorized" : "public", ...(commit ? { commit } : {}), status: "static_analysis_complete", importedAt: new Date().toISOString(), originalPreserved: true, skippedSymbolicLinks: extraction.skippedSymbolicLinks, skippedIgnoredEntries: extraction.skippedIgnoredEntries, manifest };
     await saveProject(storageRoot, projectId, project);
     if (database) await database.saveProject({ projectId, ownerId: request.user!.id, source: "repository", status: project.status, name: manifest.projectName, manifest });
     response.status(201).json(project);
@@ -446,7 +467,7 @@ app.post("/api/projects/:projectId/resync", requireUser, async (request: Authent
     await rename(workspace, previousWorkspace); await rename(temporaryWorkspace, workspace);
     await writeFile(originalArchive, archive); await writeFile(join(projectRoot, "working", "source.zip"), archive);
     await rm(previousWorkspace, { recursive: true, force: true }); await rm(temporaryRoot, { recursive: true, force: true }); temporaryRoot = undefined;
-    const updated = { ...project, ...(commit ? { commit } : {}), importedAt: new Date().toISOString(), status: "static_analysis_complete", manifest };
+    const updated = { ...project, ...(commit ? { commit } : {}), importedAt: new Date().toISOString(), status: "static_analysis_complete", skippedSymbolicLinks: extraction.skippedSymbolicLinks, skippedIgnoredEntries: extraction.skippedIgnoredEntries, manifest };
     await saveProject(storageRoot, project.projectId, updated);
     if (database) await database.saveProject({ projectId: project.projectId, ownerId: request.user!.id, source: updated.source, status: updated.status, name: manifest.projectName, manifest });
     response.json(updated);

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
@@ -13,12 +13,33 @@ import { sanitizeJsonForPostgres } from "../server/lib/database.js";
 import { parsePublicGitHubUrl, validateRepositoryBranch } from "../server/lib/public-github.js";
 import { applyRepair, createRepairProposal, createRepairedArchive, generateRepairPatch, recordRepairVerification, rejectRepair, rollbackRepair } from "../server/lib/repair.js";
 import { listProjectFiles, readProjectFile } from "../server/lib/files.js";
+import { extractSafely } from "../server/lib/extract.js";
 
 test("database JSON sanitizer removes PostgreSQL-incompatible null characters", () => {
   const value = sanitizeJsonForPostgres({ evidence: "before\u0000after", nested: ["\u0000"] });
   const serialized = JSON.stringify(value);
   assert.ok(!serialized.includes("\\u0000"));
   assert.ok(serialized.includes("before�after"));
+});
+
+test("archive intake skips links and generated folders while retaining source files", async () => {
+  const root = await mkdtemp(join(tmpdir(), "coderevive-archive-"));
+  try {
+    const input = join(root, "input");
+    const archive = join(root, "source.zip");
+    const destination = join(root, "workspace");
+    await mkdir(join(input, "src"), { recursive: true });
+    await mkdir(join(input, "node_modules", "demo"), { recursive: true });
+    await writeFile(join(input, "src", "index.ts"), "export const source = true;\n");
+    await writeFile(join(input, "node_modules", "demo", "generated.js"), "module.exports = true;\n");
+    await symlink("src/index.ts", join(input, "source-link.ts"));
+    await promisify(execFile)("/usr/bin/zip", ["-qry", archive, "src", "node_modules", "source-link.ts"], { cwd: input });
+    const result = await extractSafely(archive, destination);
+    assert.equal(result.skippedSymbolicLinks, 1);
+    assert.ok(result.skippedIgnoredEntries >= 1);
+    assert.equal(await readFile(join(destination, "src", "index.ts"), "utf8"), "export const source = true;\n");
+    await assert.rejects(() => stat(join(destination, "node_modules", "demo", "generated.js")));
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 test("project file explorer excludes secrets and prevents traversal", async () => {
