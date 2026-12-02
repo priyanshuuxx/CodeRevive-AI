@@ -9,9 +9,17 @@ import { analyzeProject } from "../server/lib/analyze.js";
 import { inspectConfiguration } from "../server/lib/doctor.js";
 import { createUserStore, issueToken, requireUser, revokeSessionToken, type AuthenticatedRequest } from "../server/lib/auth.js";
 import { redactSensitiveText, retrieveFindingContext } from "../server/lib/retrieval.js";
+import { sanitizeJsonForPostgres } from "../server/lib/database.js";
 import { parsePublicGitHubUrl, validateRepositoryBranch } from "../server/lib/public-github.js";
 import { applyRepair, createRepairProposal, createRepairedArchive, generateRepairPatch, recordRepairVerification, rejectRepair, rollbackRepair } from "../server/lib/repair.js";
 import { listProjectFiles, readProjectFile } from "../server/lib/files.js";
+
+test("database JSON sanitizer removes PostgreSQL-incompatible null characters", () => {
+  const value = sanitizeJsonForPostgres({ evidence: "before\u0000after", nested: ["\u0000"] });
+  const serialized = JSON.stringify(value);
+  assert.ok(!serialized.includes("\\u0000"));
+  assert.ok(serialized.includes("before�after"));
+});
 
 test("project file explorer excludes secrets and prevents traversal", async () => {
   const root = await mkdtemp(join(tmpdir(), "coderevive-files-"));

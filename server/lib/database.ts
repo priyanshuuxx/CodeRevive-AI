@@ -4,6 +4,15 @@ import type { AuthPersistence, ResetToken, StoredUser } from "./auth.js";
 
 export type PersistedProject = { projectId: string; ownerId: string; source: string; status: string; name: string; manifest: unknown };
 
+/** PostgreSQL JSON rejects U+0000 even though JavaScript strings permit it. */
+export function sanitizeJsonForPostgres(value: unknown): Prisma.InputJsonValue {
+  const serialized = JSON.stringify(value, (_key, current: unknown) => {
+    if (typeof current === "string") return current.replaceAll("\u0000", "�");
+    return current;
+  });
+  return JSON.parse(serialized ?? "null") as Prisma.InputJsonValue;
+}
+
 /** Prisma is the source of truth for project metadata; project archives and workspaces stay on local/object storage. */
 export function createDatabase() {
   const connectionString = process.env.DATABASE_URL;
@@ -27,7 +36,7 @@ export function createDatabase() {
         name: project.name,
         source: project.source,
         status: project.status,
-        manifest: project.manifest as Prisma.InputJsonValue,
+        manifest: sanitizeJsonForPostgres(project.manifest),
       };
       await prisma.project.upsert({ where: { id: project.projectId }, create: { id: project.projectId, ...values }, update: { ...values, updatedAt: new Date() } });
     },
