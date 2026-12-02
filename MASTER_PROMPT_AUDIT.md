@@ -74,7 +74,7 @@ All six phases are partially implemented. Zero phases meet every acceptance requ
 | Fix approval. | completed |
 | Fix rejection. | completed |
 | Rollback. | completed |
-| Automatic verification. | partial |
+| Automatic verification. | completed |
 | Regression testing. | pending |
 | Code impact analysis. | pending |
 | Corrected project export. | completed |
@@ -98,7 +98,7 @@ All six phases are partially implemented. Zero phases meet every acceptance requ
 
 ## Counts
 
-{'completed': 7, 'partial': 22, 'untested': 12, 'pending': 21}
+{'completed': 8, 'partial': 21, 'untested': 12, 'pending': 21}
 
 ## Verification evidence
 
@@ -117,7 +117,7 @@ All six phases are partially implemented. Zero phases meet every acceptance requ
 - Dependency installation, monorepo execution, ephemeral databases, cancellation and resilient persisted runtime jobs.
 - Browser agent, Playwright interaction evidence, API testing, generated executable tests, k6, accessibility and dedicated security tool integrations.
 - Multi-agent orchestration, assistant, complete architecture graph and database/business-logic/future-failure analysis.
-- Automatic repair verification with regression evidence and impact analysis.
+- Broader regression evidence and code impact analysis.
 - Complete malicious-input, ownership, concurrency and end-to-end fixtures.
 
 ## Deployment blockers
@@ -135,3 +135,5 @@ All six phases are partially implemented. Zero phases meet every acceptance requ
 The live nested-package upload built and tested its generated artifact successfully. The deliberate exit-7 fixture failed verification because Docker exec returned an infrastructure error (No such exec instance) and exit 1. Runtime result collection remains unverified pending correction.
 
 A repeat of both live uploaded-project fixtures passed, including exact exit 7 and persisted report evidence. The earlier Docker exec failure remains an intermittent reliability finding.
+
+Approved repairs now run available build and test scripts in the gVisor worker. A repair is marked verified only when at least one supported build/test check executes successfully, every executed check passes, and dependency installation is not blocked. Failed checks are retained as verification evidence and the repair remains rollback-capable.

@@ -24,7 +24,7 @@ import { investigateFinding } from "./lib/investigate.js";
 import { aiProviderStatus, investigateWithGemini } from "./lib/ai.js";
 import { generateRepairWithGemini } from "./lib/ai.js";
 import { redactSensitiveText, retrieveFindingContext } from "./lib/retrieval.js";
-import { applyRepair, createRepairProposal, createRepairedArchive, generateRepairPatch, listRepairProposals, readRepairSource, rejectRepair, rollbackRepair } from "./lib/repair.js";
+import { applyRepair, createRepairProposal, createRepairedArchive, generateRepairPatch, listRepairProposals, readRepairSource, recordRepairVerification, rejectRepair, rollbackRepair } from "./lib/repair.js";
 import { createGitHubStore, githubConfigured } from "./lib/github.js";
 import { downloadPublicGitHubArchive, validateRepositoryBranch } from "./lib/public-github.js";
 
@@ -260,11 +260,22 @@ app.post("/api/projects/:projectId/repairs/:repairId/approve", requireUser, asyn
   try {
     const project = await ownedProject(request); if (!project) return response.status(404).json({ error: "Project not found." });
     const projectRoot = join(storageRoot, project.projectId), workspace = join(projectRoot, "workspace");
-    const result = await applyRepair(projectRoot, workspace, String(request.params.repairId), project.manifest.fileCount);
-    const updated = { ...project, manifest: result.manifest, status: result.repair.status };
+    const repairId = String(request.params.repairId);
+    const result = await applyRepair(projectRoot, workspace, repairId, project.manifest.fileCount);
+    let repair = result.repair;
+    let manifest: typeof result.manifest & { execution: { mode: string; reason: string; lastRun?: ExecutionResult } } = result.manifest;
+    let executionError: string | undefined;
+    if (repair.status === "applied_unverified" && (await hardenedWorkerStatus()).enabled) {
+      try {
+        const execution = await runHardenedExecution(workspace);
+        repair = await recordRepairVerification(projectRoot, repairId, execution);
+        manifest = { ...manifest, execution: { mode: "hardened_gvisor", reason: "Approved repair build and test checks ran in the isolated Lima gVisor worker.", lastRun: execution } };
+      } catch (error) { executionError = error instanceof Error ? error.message : "Repair verification worker failed."; }
+    }
+    const updated = { ...project, manifest, status: repair.status };
     await saveProject(storageRoot, project.projectId, updated);
-    if (database) await database.saveProject({ projectId: project.projectId, ownerId: request.user!.id, source: updated.source, status: updated.status, name: result.manifest.projectName, manifest: result.manifest });
-    response.json({ repair: result.repair, fullyVerified: false, manifest: result.manifest });
+    if (database) await database.saveProject({ projectId: project.projectId, ownerId: request.user!.id, source: updated.source, status: updated.status, name: manifest.projectName, manifest });
+    response.json({ repair, fullyVerified: repair.status === "verified", manifest, executionError });
   } catch (error) { response.status(409).json({ error: error instanceof Error ? error.message : "Could not apply this repair." }); }
 });
 app.post("/api/projects/:projectId/repairs/:repairId/reject", requireUser, async (request: AuthenticatedRequest, response) => {

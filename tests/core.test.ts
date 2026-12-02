@@ -10,7 +10,7 @@ import { inspectConfiguration } from "../server/lib/doctor.js";
 import { createUserStore, issueToken, requireUser, revokeSessionToken, type AuthenticatedRequest } from "../server/lib/auth.js";
 import { redactSensitiveText, retrieveFindingContext } from "../server/lib/retrieval.js";
 import { parsePublicGitHubUrl, validateRepositoryBranch } from "../server/lib/public-github.js";
-import { applyRepair, createRepairProposal, createRepairedArchive, generateRepairPatch, rejectRepair, rollbackRepair } from "../server/lib/repair.js";
+import { applyRepair, createRepairProposal, createRepairedArchive, generateRepairPatch, recordRepairVerification, rejectRepair, rollbackRepair } from "../server/lib/repair.js";
 
 test("doctor reports an undocumented environment key without reading any secret value", async () => {
   const root = await mkdtemp(join(tmpdir(), "coderevive-doctor-"));
@@ -223,6 +223,12 @@ test("repair proposals apply only to the working copy, check syntax, export safe
     assert.equal(applied.repair.status, "applied_unverified");
     assert.equal(applied.repair.staticVerification?.status, "passed");
     assert.match(await readFile(join(workspace, "src.ts"), "utf8"), /"ok"/);
+    const verified = await recordRepairVerification(projectRoot, repair.id, {
+      worker: "lima-gvisor", snapshot: "fixture", startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(),
+      sandbox: { runtime: "runsc", network: "none", user: "node", readOnlyRoot: true, memory: "768m", cpu: 1, processLimit: 128 },
+      checks: [{ id: "archive", status: "passed", detail: "unpacked" }, { id: "dependency-install", status: "skipped", detail: "none" }, { id: "build", status: "passed", detail: "built" }, { id: "test", status: "passed", detail: "tested" }],
+    });
+    assert.equal(verified.status, "verified");
     const patch = await generateRepairPatch(projectRoot, repair.id);
     assert.match(patch.patch, /^--- a\/src\.ts/m);
     assert.match(patch.patch, /^\+export const value/m);

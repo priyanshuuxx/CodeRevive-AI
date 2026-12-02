@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { basename, relative, resolve, sep } from "node:path";
 import ts from "typescript";
 import { analyzeProject } from "./analyze.js";
+import type { ExecutionResult } from "./hardened-execution.js";
 
 type RepairFinding = { id: string; file: string; rule: string; severity: string; line: number; description: string; evidence: string; suggestion: string; confidence: string };
 
@@ -16,8 +17,9 @@ export type RepairRecord = {
   originalSha256: string;
   original: string;
   replacement: string;
-  status: "proposed" | "rejected" | "applied_unverified" | "verification_failed" | "rolled_back";
+  status: "proposed" | "rejected" | "applied_unverified" | "verified" | "verification_failed" | "rolled_back";
   staticVerification?: { status: "passed" | "failed"; detail: string };
+  runtimeVerification?: ExecutionResult;
   createdAt: string;
   updatedAt: string;
 };
@@ -116,9 +118,21 @@ export async function rejectRepair(projectRoot: string, repairId: string) {
   return repair;
 }
 
+export async function recordRepairVerification(projectRoot: string, repairId: string, result: ExecutionResult) {
+  const repair = JSON.parse(await readFile(recordPath(projectRoot, repairId), "utf8")) as RepairRecord;
+  if (repair.status !== "applied_unverified") throw new Error("Only an applied repair can be verified.");
+  const executed = result.checks.filter((check) => (check.id === "build" || check.id === "test") && (check.status === "passed" || check.status === "failed"));
+  const dependencyBlocked = result.checks.some((check) => check.id === "dependency-install" && check.status === "blocked");
+  repair.runtimeVerification = result;
+  if (executed.some((check) => check.status === "failed")) repair.status = "verification_failed";
+  else if (executed.length > 0 && !dependencyBlocked && executed.every((check) => check.status === "passed")) repair.status = "verified";
+  await saveRecord(projectRoot, repair);
+  return repair;
+}
+
 export async function rollbackRepair(projectRoot: string, workspace: string, repairId: string) {
   const repair = JSON.parse(await readFile(recordPath(projectRoot, repairId), "utf8")) as RepairRecord;
-  if (repair.status !== "applied_unverified" && repair.status !== "verification_failed") throw new Error("Only an applied repair can be rolled back.");
+  if (repair.status !== "applied_unverified" && repair.status !== "verified" && repair.status !== "verification_failed") throw new Error("Only an applied repair can be rolled back.");
   const target = safeSourcePath(workspace, repair.file);
   const backup = await readFile(resolve(projectRoot, "repairs", repair.id, "rollback.txt"), "utf8");
   await writeFile(`${target}.coderevive-rollback.tmp`, backup, { mode: 0o600 });
@@ -159,7 +173,7 @@ async function copyProjectFiles(source: string, destination: string) {
 
 export async function createRepairedArchive(projectRoot: string, workspace: string, projectName: string) {
   const records = await listRepairProposals(projectRoot);
-  if (!records.some((repair) => repair.status === "applied_unverified")) throw new Error("No applied repair is available to export.");
+  if (!records.some((repair) => repair.status === "applied_unverified" || repair.status === "verified")) throw new Error("No applied repair is available to export.");
   const artifacts = resolve(projectRoot, "artifacts");
   const stage = resolve(artifacts, "repaired-project");
   const archive = resolve(artifacts, `${basename(projectName).replace(/[^a-z0-9_-]+/gi, "-").toLowerCase()}-repaired.zip`);
